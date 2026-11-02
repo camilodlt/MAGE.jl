@@ -140,3 +140,104 @@ elongation, flatness and centroid operators to infer their scalar results.
 # Rendering and fixture construction are excluded; see Timing methodology.
 g_timings()
 ```
+
+## Same-size binary ROI overloads
+
+The scalar reduction and location overloads below take an `SImageND` binary
+mask with exactly the source size type `S`. A mask selects samples; excluded
+samples are never replaced by zeros. For a volume the ROI is a full 3D mask;
+for RGB it selects individual channel samples. Existing statistics retain their
+previous additional ROI forms for compatibility.
+
+```julia
+img = SImageND(IntensityPixel{Float64}.([0.1 0.8; 0.3 0.9]))
+roi = SImageND(BinaryPixel.([false true; false true]))
+MAGE.number_reduceFromImg.reduce_sum(img, roi)  # 1.7
+MAGE.number_reduceFromImg.reduce_mean(img, roi) # 0.85
+```
+
+| Family | ROI methods | Inputs |
+|:--|:--|:--|
+| Intensity reductions | `reduce_sum`, `reduce_mean`, `reduce_median`, `reduce_std`, `reduce_minimum`, `reduce_maximum` | `(img, roi)` |
+| Counts and histograms | `reduce_length`, `reduce_nColors`, `reduce_histMode`, `reduce_histModeCount` | `(img, roi)` |
+| Binary proportions | `reduce_propWhite`, `reduce_propBlack` | `(binary_img, roi)` |
+| Foreground comparison | `sim_iou`, `sim_dice`, `sim_coverage`, `sim_hamming` | `(a, b, roi)`; foreground threshold 0.5 |
+| Histogram comparison | `sim_hist_intersection`, `sim_hist_bhattacharyya` | `(a, b, roi)`; same-size inputs |
+| Basic location | `com_x/y`, `spread_x/y`, `median_x/y`, `projpeak_x/y`, `first_x/y`, `last_x/y` | `(img, roi[, threshold])` |
+| Distribution location | `contrast_x/y`, `odd_x/y`, `rare_x/y` | `(img, roi)`; `rare_*` also accepts `(img, roi, fraction)` |
+| Motion location | `motion_x/y` | `(a, b, roi)`; includes every nonzero selected difference |
+| Intensity extrema location | `argmax_x/y`, `argmin_x/y` | `(img, roi)` |
+
+These location overloads also accept 3D sources: x and y summarize all selected
+depth slices, retaining coordinates in the original image. Ties for extrema
+use the first sample in column-major order. Histogram-mode ties select the
+smallest value. Standard deviation uses the sample convention (`n - 1`), with
+zero for a singleton selection.
+
+Empty selections return zero for reductions, histogram comparisons, Hamming
+and spread; location operators return 0.5. IoU, Dice and coverage return 1
+for an empty ROI, matching their empty-foreground conventions.
+
+Streaming reductions, overlap comparisons and moment locations use scalar
+accumulators. Median, histogram and projection operators reuse task-local
+scratch; first calls or increased capacity may allocate. `N0f8` median, mode
+and distinct-value counts use an exact 256-bin histogram, avoiding dictionary
+probes and selected-value buffers. No image-sized masked
+copy is constructed. Runtime performance must be measured on an idle machine;
+no timing claims follow solely from this implementation.
+
+Measured results and the reproducible CPU-1 command are recorded in
+`validation/binary_roi_results.md`.
+
+All new signatures consume at most three MAGE inputs. No node arity change is
+required. Existing `stat_*` intensity statistics and `sim_mse`, `sim_mae`,
+`sim_correlation` already provide ROI overloads.
+
+### Distribution and motion location details
+
+`contrast_*`, `odd_*` and `rare_*` compute their reference distribution from
+selected samples only. Contrast uses the selected mean; odd uses the most
+populated of 256 bins (lowest bin on ties), with the same bin-center weighting
+as the whole-image method. Rare uses `fraction * selected_count` as the maximum
+bin count, including equality. The default fraction is 0.05; explicit fractions
+use the existing clamp/default rules.
+
+An all-black binary ROI selects nothing: all eight location functions return
+`0.5`, without division by zero. An all-white ROI selects the whole source and
+matches the existing 2D whole-image methods (within floating-point rounding).
+For 3D sources, coordinates pool selected voxels over depth. Uniform selected
+values have zero contrast and zero off-mode mass, so contrast and odd return
+`0.5`. Rare also returns `0.5` when no selected value qualifies as rare. At
+fraction 1, every selected sample qualifies, including a constant selection;
+the result is the ROI's geometric centroid. Identical frames have zero motion
+and return `0.5` for every ROI.
+
+Motion accepts `(a, b, roi)` with no adjustable threshold, keeping arity at
+three. A change outside ROI contributes no mass. Thresholded ROI motion would
+require a fourth input or a separately named fixed-threshold variant.
+
+The location kernels make one pass for motion and two for distribution
+locations, using scalar moments and at most a reusable 256-bin histogram.
+They construct neither a masked image nor coordinate/index arrays. Validation
+and CPU-1 measurements are recorded in `validation/roi_locate_results.md`.
+
+### Further ROI candidates
+
+| Family | Possible semantics | Arity decision |
+|:--|:--|:--|
+| `region_*`, Haar | Intersect the existing window with ROI; retain original window geometry | `(img, roi, position)` variant with fixed region size or diagonal position; full coordinates/size require 4+ inputs |
+| Window refinement / peak | Intersect ROI with the existing local window | `(img, roi, s)` with x=y=s; independent x/y needs 4 |
+| Orientation summaries | Compute responses on the original image, aggregate inside ROI | 2; define neighbourhood handling before implementation |
+| Shape and topology | Describe clipped foreground; ROI cuts may split objects or introduce boundaries | 2; audit existing descriptor ROI semantics first |
+| Object statistics | Select whole objects by overlap or clip objects before measuring | 2–3; explicitly distinguish these policies |
+| Granulometry | Morph original image then measure inside ROI, or constrain morphology to ROI | 2–3; boundary policy changes results |
+| GLCM | Count pairs only when both endpoints are selected; normalize selected pair counts | `(img, roi, distance)` with fixed quantization; distance + levels needs 4 |
+| SSIM | Aggregate valid blocks, or compute masked block moments with minimum occupancy | 3; block validity needs a documented rule |
+| Chamfer / graphs | Restrict points to ROI, then recompute distances / graph structure | 3 or fewer; substantial workspace remains necessary |
+| Template matching / shifts | Define whether ROI restricts template, target search or scored overlap | Separate named variants; full parameterization may need 4+ |
+| Histograms of differently sized images | One ROI per image | 4, or a bundled pair type |
+| Image-producing operators | Define outside-ROI output and whether neighbourhoods can read outside ROI | Usually 2–3; output allocation remains separate from ROI overhead |
+
+Scalar-only, string, list and search/genome operations do not have spatial ROI
+semantics. Existing mask-generation and masking operators already express
+selection directly.

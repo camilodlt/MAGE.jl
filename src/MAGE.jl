@@ -431,6 +431,7 @@ module MAGE
     import .number_granulometryFromImg: bundle_number_granulometryFromImg
     export bundle_number_granulometryFromImg
     include("libraries/number/similarity_from_img.jl")
+    include("libraries/number/binary_roi.jl")
     import .number_similarityFromImg:
         bundle_number_similarityFromImg,
         bundle_number_similarityNDFromImg, bundle_number_similarity2DFromImg,

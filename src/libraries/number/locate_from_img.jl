@@ -1,5 +1,5 @@
 """
-Mask-free locators: image → normalised coordinate in `[0, 1]`.
+Image locators: image → normalised coordinate in `[0, 1]`.
 
 # Bundles
 
@@ -47,7 +47,7 @@ fallback(args...) = return 0.5
 """
     bundle_number_locateFromImg
 
-Mask-free locators returning where something is in an image, as normalised
+Locators returning where something is in an image, as normalised
 coordinates in `[0, 1]` (`x` = column, `y` = row, same convention as the
 `region_*` operators so outputs can be wired straight into them).
 
@@ -68,6 +68,16 @@ few small vectors. Empty selections return `0.5` (the image centre).
 
 Operators taking a point accept `(img, s)`, meaning `x = y = s`, or
 `(img, x, y)`.
+
+Same-size binary ROI overloads are available for the summary locators in 2D
+and 3D. `contrast_*`, `odd_*`, and `rare_*` accept `(img, roi)` and estimate
+their distribution only from selected samples. `rare_*` also accepts
+`(img, roi, fraction)`. `motion_*` accepts `(a, b, roi)` with threshold zero.
+All-black ROIs return `0.5`; all-white ROIs reproduce the whole-image 2D
+summaries. Uniform selected values have no contrast or off-mode mass;
+identical frames have no motion. Coordinates retain the original image extent
+and pool selected depth slices for 3D inputs. Windowed refinements and peaks
+keep their existing coordinate-based signatures.
 """
 bundle_number_locateFromImg = FunctionBundle(fallback)
 
