@@ -1,6 +1,5 @@
 using Statistics
 using Term
-using DataFlowTasks
 
 function _fit_mt_init_params(genome::UTGenome)
     early_stop = false
@@ -9,58 +8,6 @@ function _fit_mt_init_params(genome::UTGenome)
     population = MAGE.Population([deepcopy(genome)])
     ind_performances = [1.0]
     return early_stop, best_program, elite_idx, population, ind_performances
-end
-
-### FIT API ###
-function _eval_batch_on_pop(
-    batch::SubArray,
-    store_col::SubArray{Float64},
-    non_shared_pop_programs::PopulationPrograms,
-    model_arch::modelArchitecture,
-    meta_library::MetaLibrary,
-    endpoint_callback::Union{Type{<:BatchEndpoint},<:BatchEndpoint},
-)
-
-    @timeit_debug to "fit_mt. Thread setup bf eval" begin
-        tid = Threads.threadid()
-        @info "Started Batch fit at Thread $(tid). $(now())"
-        non_shared_pop_programs = deepcopy(non_shared_pop_programs)
-        # s = Base.summarysize(non_shared_pop_programs) / 1e+9
-        # @info "Non Shared Programs size in thread $tid in GB: $s"
-    end
-
-    # Sequential
-    @timeit_debug to "fit_mt. Thread eval loop" for (col_idx, (x, y)) in enumerate(batch)
-        @timeit_debug to "fit_mt. Reset Progs" MAGE.reset_programs!(
-            non_shared_pop_programs,
-        )
-        # input_nodes = [
-        #     InputNode(value, pos, pos, model_arch.inputs_types_idx[pos]) for
-        #     (pos, value) in enumerate(x)
-        # ]
-        # append input nodes to pop
-        @timeit_debug to "fit_mt. replace inputs" replace_shared_inputs!(
-            non_shared_pop_programs,
-            x,
-        ) # update 
-        @timeit_debug to "fit_mt. Eval pop" time_eval =
-            @elapsed outputs = evaluate_population_programs(
-                non_shared_pop_programs,
-                model_arch,
-                meta_library,
-            )
-
-        # Endpoint results
-        @timeit_debug to "fit_mt. Endpoint" fitness = endpoint_callback(outputs, y)
-        @timeit_debug to "fit_mt. get results" fitness_values =
-            get_endpoint_results(fitness)
-        @timeit_debug to "fit_mt. Add losses" add_pop_loss_to_ind_tracker!(
-            store_col,
-            col_idx,
-            fitness_values,
-        )
-    end
-    @info "Ended Batch fit at Thread $(tid). $(now())"
 end
 
 """
@@ -168,29 +115,8 @@ function fit_mt(
         M_individual_loss_tracker = IndividualLossTrackerMT(length(population), length(X))
         MAGE.reset_programs!(population_programs)
         batch = X[1:TrainSize] # should do in parallel
-        for ith_x in Iterators.partition(1:length(X), X.batch_size)
-            @debug "Spawn training batch $ith_x. $(now()) "
-            store_col = view(M_individual_loss_tracker, :, ith_x)
-            B = @view batch[ith_x]
-
-            let
-                store_view = store_col
-                pop_progs = population_programs
-                ma = model_architecture
-                ml = meta_library
-                endpoint = endpoint_callback
-                B = B
-                @dspawn begin
-                    @W store_view
-                    @R B
-                    _eval_batch_on_pop(B, store_view, pop_progs, ma, ml, endpoint)
-                end
-            end
-        end
-        @debug "Waiting on all training batches. $(now()) "
-        final_task = @dspawn @R(M_individual_loss_tracker.store) label = "result"
-        fetch(final_task)
-        @debug "All workers are done with their batches. All fitness were fetched. $(now())"
+        _evaluate_losses!(M_individual_loss_tracker, batch, X.batch_size,
+            population_programs, model_architecture, meta_library, endpoint_callback)
 
         # final step call...
         if !isnothing(final_step_callbacks)

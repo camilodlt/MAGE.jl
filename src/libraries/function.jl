@@ -182,7 +182,8 @@ function safe_call(@nospecialize(f::FunctionWrapper), @nospecialize(x::Tuple))
     F = typeof(f)
     T = typeof(x)
     key = (F, T)
-    status = get(SafeFunctions, key, Undefined)
+    # Concurrent insertions can resize the dictionary during a lookup.
+    status = Base.@lock SafeFunctionsLock get(SafeFunctions, key, Undefined)
     if status == Good
         try
             tmp = _invoke_fn(f.fn, x...)

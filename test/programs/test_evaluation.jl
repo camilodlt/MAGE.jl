@@ -113,3 +113,50 @@ end
         end
     end
 end
+
+"""Yield inside a primitive while the worker has live intermediate state."""
+function yielding_identity(x::Float64)
+    yield()
+    return x
+end
+
+@testset "Task-owned workers, uneven chunks and final partial tiles" begin
+    args = evaluation_fixture(transform = yielding_identity)
+    samples = repeat([(-0.0,), (NaN,), (3.0,), (7.0,), (-3.0,)], 11)
+    for engine in (CompiledEvaluator(batch_size = 4), SREvaluator(batch_size = 4),
+                   SequentialEvaluator(), InterpreterEvaluator()), merge in (true, false)
+        prepared = prepare_population(engine, args...; merge)
+        baseline = StepValues()
+        expected = evaluate_population(prepared, samples; step_values = baseline)
+        for tasks in (1, 7)
+            actual = similar(expected)
+            times = fill(-1.0, size(actual))
+            trace = StepValues()
+            # Nest scheduling under another task. A static thread loop cannot do this.
+            job = Threads.@spawn evaluate_population_threaded!(actual, prepared, samples;
+                tasks, step_values = trace, individual_times = times, check = true)
+            @test fetch(job) === actual
+            @test all((===).(actual, expected))
+            @test all((===).(trace.values[Float64], baseline.values[Float64]))
+            @test all(>=(0), times)
+        end
+        @test size(evaluate_population_threaded!(zeros(2, 0), prepared, empty(samples))) == (2, 0)
+    end
+    tracker = IndividualLossTrackerMT(2, 11)
+    batch = [([Float64(i)], 1.0) for i in 1:11]
+    MAGE._evaluate_losses!(tracker, batch, 3, args..., EndpointBatchAbsDifference)
+    @test tracker.store == repeat(reshape(0:10, 1, :), 2, 1)
+end
+
+@testset "Threaded images and multiple output types" begin
+    args = evaluation_fixture(image = true, mixed = true)
+    samples = repeat(mixed_samples(), 5)
+    for engine in (CompiledEvaluator(), SequentialEvaluator(), InterpreterEvaluator()), merge in (true, false)
+        prepared = prepare_population(engine, args...; merge)
+        trace = StepValues()
+        outputs = (Matrix{I16}(undef, 2, length(samples)), zeros(Int, 2, length(samples)))
+        evaluate_population_threaded!(outputs, prepared, samples; tasks = 5, step_values = trace, check = true)
+        @test all(MAGE._identical(trace.values[I16][1,j], samples[j][1]) for j in eachindex(samples))
+        @test all(==(7), outputs[2])
+    end
+end

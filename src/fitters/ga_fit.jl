@@ -423,37 +423,8 @@ function fit_ga_mt(
         @warn "Multi Threaded Graphs evals"
         MAGE.reset_programs!(population_programs)
         batch = X[1:TrainSize] # should do in parallel
-        for ith_x in Iterators.partition(1:TrainSize, BatchSize)
-            @debug "Spawn training batch $ith_x. $(now()) "
-            store_col = view(M_individual_loss_tracker, :, ith_x)
-            B = @view batch[ith_x]
-
-            let store_view = store_col,
-                pop_progs = population_programs,
-                ma = model_architecture,
-                ml = meta_library,
-                endpoint = endpoint_callback,
-                B = B
-
-                @dspawn begin
-                    @W store_view
-                    @R B
-                    @timeit_debug to "ga_fit_mt. evalbatch" _eval_batch_on_pop(
-                        B,
-                        store_view,
-                        pop_progs,
-                        ma,
-                        ml,
-                        endpoint,
-                    )
-                end
-            end
-        end
-
-        @debug "Waiting on all training batches. $(now()) "
-        final_task = @dspawn @R(M_individual_loss_tracker.store) label = "result"
-        fetch(final_task)
-        @debug "All workers are done with their batches. All fitness were fetched. $(now())"
+        _evaluate_losses!(M_individual_loss_tracker, batch, BatchSize,
+            population_programs, model_architecture, meta_library, endpoint_callback)
 
         # final step call...
         if !isnothing(final_step_callbacks)
@@ -697,36 +668,8 @@ function fit_ga_meanbatch_mt(
             # Storage for all evaluations (pop * X)
             M_individual_loss_tracker =
                 IndividualLossTrackerMT(length(population), length(X))
-            for ith_x in Iterators.partition(1:TrainSize, BatchSize)
-                @debug "Spawn training batch $ith_x. $(now()) "
-                store_col = view(M_individual_loss_tracker, :, ith_x)
-                B = @view batch[ith_x]
-
-                let store_view = store_col,
-                    pop_progs = population_programs,
-                    ma = model_architecture,
-                    ml = meta_library,
-                    endpoint = endpoint_callback,
-                    B = B
-
-                    @dspawn begin
-                        @W store_view
-                        @R B
-                        @timeit_debug to "ga_fit_mt. evalbatch" _eval_batch_on_pop(
-                            B,
-                            store_view,
-                            pop_progs,
-                            ma,
-                            ml,
-                            endpoint,
-                        )
-                    end
-                end
-            end
-            @debug "Waiting on all training batches. $(now()) "
-            final_task = @dspawn @R(M_individual_loss_tracker.store) label = "result"
-            fetch(final_task)
-            @debug "All workers are done with their batches. All fitness were fetched. $(now())"
+            _evaluate_losses!(M_individual_loss_tracker, batch, BatchSize,
+                population_programs, model_architecture, meta_library, endpoint_callback)
             ind_performances = resolve_ind_loss_tracker(M_individual_loss_tracker)
 
             Repetitions_loss_tracker[:, ith_repetition] .= ind_performances

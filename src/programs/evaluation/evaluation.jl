@@ -24,6 +24,7 @@ struct PreparedPopulation{E,S}
     sequences::Vector{SequentialProgram}
     output_types::Vector{Type}
     state::S
+    workers::Vector{S}
 end
 
 """Prepare the default typed evaluator for one generation."""
@@ -53,7 +54,7 @@ function prepare_population(evaluator::PopulationEvaluator, programs::Population
             state = [_graph_state(evaluator, PopulationSequentialProgram(seq), arch) for seq in sequences]
         end
     end
-    return PreparedPopulation(evaluator, programs, arch, ml, sequences, types, state)
+    return PreparedPopulation(evaluator, programs, arch, ml, sequences, types, state, [state])
 end
 
 """Read output types directly from the decoded nodes, including for the interpreter."""
@@ -83,7 +84,7 @@ function _graph_state(strategy::SREvaluator, graph, arch)
 end
 
 """Allocate untyped temporary storage for one task."""
-_graph_state(::SequentialEvaluator, graph, arch) = SequentialState(graph, PopulationSequentialWorkspace(graph))
+_graph_state(::SequentialEvaluator, graph, arch) = _sequential_state(graph)
 
 """
     evaluate_population!(outputs, prepared, samples; step_values=nothing, individual_times=nothing, check=false)

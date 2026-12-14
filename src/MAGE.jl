@@ -197,6 +197,8 @@ module MAGE
     include("programs/evaluation/typed_per_sample.jl")
     include("programs/evaluation/steps.jl")
     include("programs/evaluation/check.jl")
+    include("programs/evaluation/threading.jl")
+    export evaluate_population_threaded!
     export PopulationEvaluator, CompiledEvaluator, SREvaluator, SequentialEvaluator, InterpreterEvaluator
     export prepare_population, evaluate_population!, evaluate_population, check, StepSelection, StepValues
     export evaluate_population_into!, TypedEvaluator, BufferPool, TypedEvaluationError

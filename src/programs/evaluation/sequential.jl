@@ -135,7 +135,7 @@ end
 """
     evaluate_population_sequential_program_on_samples(population, sample_args; measure_time=false)
 
-Evaluate input tuples in parallel over samples. Every Julia thread owns one
+Evaluate input tuples in parallel over samples. Each worker borrows one
 workspace and every sample writes to an independent result slot. With timing,
 the second returned value has shape `(n_individuals, n_samples)`.
 """
@@ -149,31 +149,17 @@ function evaluate_population_sequential_program_on_samples(
     sample_outputs = Vector{Any}(undef, length(sample_args))
     individual_times = measure_time ? zeros(length(population), length(sample_args)) : nothing
 
-    # Give each worker its own workspace. Thread IDs need not start at one
-    # in the default pool (Julia 1.12 may reserve thread 1 for :interactive).
-    workspaces = [PopulationSequentialWorkspace(population) for _ in 1:Threads.nthreads()]
-    worker_count = length(workspaces)
-    Threads.@threads :static for worker_index in eachindex(workspaces)
-        workspace = workspaces[worker_index]
-        for offset in worker_index:worker_count:length(sample_args)
-            sample_index = firstindex(sample_args) + offset - 1
-            args = sample_args[sample_index]
-
-            if measure_time
-                outputs, times = evaluate_population_sequential_program_with_time(
-                    population,
-                    args...;
-                    workspace = workspace,
-                )
-                sample_outputs[sample_index] = outputs
-                individual_times[:, sample_index] = times
-            else
-                sample_outputs[sample_index] = evaluate_population_sequential_program(
-                    population,
-                    args...;
-                    workspace = workspace,
-                )
-            end
+    n = length(sample_args)
+    count = min(n, Threads.nthreads())
+    width = max(1, cld(n, 4 * Threads.nthreads()))
+    states = [_sequential_state(population) for _ in 1:count]
+    _foreach_chunk!(states, n, width) do state, columns
+        for column in columns
+            args = sample_args[column]
+            workspace = _workspace(state.graph, args, state.workspace)
+            values = _run_graph!(workspace, state.graph, args, measure_time)
+            sample_outputs[column] = _population_outputs(state.graph, args, values)
+            _record_individual_times!(individual_times, population, workspace.step_times, column)
         end
     end
     return measure_time ? (sample_outputs, individual_times) : sample_outputs
@@ -208,4 +194,11 @@ function _evaluate_samples!(state::SequentialState, samples, outputs, steps, tim
         _record_individual_times!(times, graph, workspace.step_times, column)
     end
     return nothing
+end
+
+"""Isolate mutable wrapper caches when present. Ordinary graphs stay shared."""
+function _sequential_state(graph)
+    cached = any(step -> step isa PopulationSequentialCallStep && step.fn.cache !== nothing, graph.steps)
+    private = cached ? deepcopy(graph) : graph
+    return SequentialState(private, PopulationSequentialWorkspace(private))
 end

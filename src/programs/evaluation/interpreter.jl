@@ -251,3 +251,19 @@ function _evaluate_samples!(state::InterpreterState, samples, outputs, recorders
         end
     end
 end
+
+"""Stream the original result vectors to a fitter endpoint without storing a prediction tensor."""
+function _evaluate_losses!(tracker, batch, width, programs, arch, library, endpoint)
+    count = min(Threads.nthreads(), cld(length(batch), width))
+    states = [_interpreter_state(programs, arch, library) for _ in 1:count]
+    _foreach_chunk!(states, length(batch), width) do state, columns
+        losses = view(tracker, :, columns)
+        for (index, column) in enumerate(columns)
+            x, y = batch[column]
+            replace_shared_inputs!(state.programs, x)
+            outputs = evaluate_population_programs(state.programs, arch, library)
+            fitness = endpoint(outputs, y)
+            add_pop_loss_to_ind_tracker!(losses, index, get_endpoint_results(fitness))
+        end
+    end
+end
