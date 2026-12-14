@@ -172,9 +172,14 @@ function _record_step_column!(recorder::StepRecorder, step, id, evaluator::Tiled
     destination = recorder.rows[id]
     destination === nothing && return
     first = recorder.offset + evaluator.tile.first_sample
+    return _copy_step_tile!(destination.matrix, destination.row, first, step, evaluator)
+end
+
+"""Specialize once on the selected matrix type so tile rows need no dynamic dispatch."""
+function _copy_step_tile!(matrix, index, first, step, evaluator)
     for row in 1:evaluator.tile.n_samples
         value = _step_value(step, evaluator.matrices, row)
-        destination.matrix[destination.row, first + row - 1] = _owned(value)
+        matrix[index, first + row - 1] = _owned(value)
     end
     return nothing
 end

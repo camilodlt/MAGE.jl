@@ -6,19 +6,16 @@ every value proven by the compiler. A graph whose types cannot be proven is an
 error, not a silent fallback: the run stops at the first generation, naming the
 step.
 
-## Usage
+## Using a graph directly
+
+Start with [Population evaluation](evaluation.md) for decoded programs and
+threaded calls. If you already have a population graph, reuse the following
+lower-level objects on one task.
 
 ```julia
-# Start of the run: one pool per task that evaluates concurrently.
-run_types = [input_types; chromosome_types]
-pools = Channel{BufferPool}(Threads.nthreads())
-foreach(_ -> put!(pools, BufferPool(run_types)), 1:Threads.nthreads())
-
-# Every generation, in each task (Threads.@threads :static, or Threads.@spawn tasks sharing a queue of samples):
-pool = take!(pools)
-evaluator = TypedEvaluator(graph, pool)
-evaluate_population_into!(outputs, graph, chunk_samples; evaluator)
-put!(pools, pool)
+pool = BufferPool([input_types; chromosome_types])  # reusable across generations
+evaluator = TypedEvaluator(graph, pool)             # one generation
+evaluate_population_into!(outputs, graph, samples; evaluator)
 ```
 
 `outputs` holds one matrix per program output: `outputs[k][individual, sample]`
@@ -28,7 +25,7 @@ matrix can be passed instead of a one-matrix tuple. Image outputs are copies.
 `individual_times[individual, sample]` (optional) receives each individual's
 time: every shared step is timed once and counted for each individual that uses
 it, as in the generic interpreter. `check = true` also runs the generic
-interpreter and throws if any output differs (images are compared pixel by pixel).
+graph evaluator (a standalone graph lacks the original decoded programs) and throws if any output differs (images are compared pixel by pixel).
 
 `evaluate_population_steps_into!(step_values, graph, samples; evaluator)` writes
 every Float64 step value (NaN for other types), for scoring intermediate nodes
@@ -83,10 +80,10 @@ than any before, and never shrinks. Every build starts from the first buffer, so
 the same images are reused in every generation.
 
 A pool must be used by one task at a time: evaluation writes into its buffers.
-Taking pools from a `Channel` keeps that true with any scheduling (`:static`, `:dynamic`, `:greedy`, or tasks pulling from a queue)
-scheduling and any number of chunks. Types whose size is not part of the type
-(e.g. vectors) are not pooled: their functions are called without `out`.
+The threaded population interface lends each worker its own evaluator and pool.
+Types whose size is not part of the type (e.g. vectors) are not pooled.
+Their functions are called without `out`.
 
 ```@docs
-BufferPool
+MAGE.BufferPool
 ```

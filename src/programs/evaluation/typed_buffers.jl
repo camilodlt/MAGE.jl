@@ -14,7 +14,7 @@
 #     a time).
 #
 # Ownership: a pool is used by one task at a time (see `TypedEvaluator`). Pools
-# are created once at the start of the run, typically one per thread, and handed
+# are created once at the start of the run, one per concurrent task, and handed
 # from one generation's evaluator to the next.
 #
 # Keys are concrete types: a 224×224 binary image and a 112×112 binary image are

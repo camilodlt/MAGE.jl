@@ -31,6 +31,7 @@ makedocs(;
             "Genome and Nodes" => "genome.md",
             "Libraries" => "libraries.md",
             "Programs" => "programs.md",
+            "Population evaluation" => "evaluation.md",
             "Typed population evaluation" => "typed_population_engines.md",
             "Image output buffers" => "library_out_keyword.md",
             "Allocating image kernels" => "library_out_copy_inventory.md",

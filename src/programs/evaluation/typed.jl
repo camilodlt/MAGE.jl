@@ -93,7 +93,7 @@ end
 Write the value of every `Float64` step to `step_values[step, sample]` (NaN for
 steps of other types). Used to score intermediate nodes (ISA-CGP).
 """
-function evaluate_population_steps_into!(step_values::AbstractMatrix{Float64}, graph::PopulationSequentialProgram,
+function evaluate_population_steps_into!(step_values::Matrix{Float64}, graph::PopulationSequentialProgram,
         samples; evaluator = nothing)
     if size(step_values) != (length(graph.steps), length(samples))
         throw(DimensionMismatch("step_values must be steps × samples"))
@@ -401,10 +401,10 @@ end
 """A step value goes to `step_values` only when requested and only for Float64 steps."""
 _record_step_value!(::Nothing, step_index, sample_index, value) = nothing
 # Leave non-Float64 rows at their NaN sentinel.
-_record_step_value!(::AbstractMatrix{Float64}, step_index, sample_index, value) = nothing
+_record_step_value!(::Matrix{Float64}, step_index, sample_index, value) = nothing
 
 # Write a Float64 step to the legacy dense matrix.
-function _record_step_value!(step_values::AbstractMatrix{Float64}, step_index, sample_index, value::Float64)
+function _record_step_value!(step_values::Matrix{Float64}, step_index, sample_index, value::Float64)
     step_values[step_index, sample_index] = value
     return nothing
 end

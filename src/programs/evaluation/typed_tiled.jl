@@ -308,12 +308,12 @@ end
 """Steps of every type but Float64 are not recorded (their `step_values` rows stay NaN)."""
 _record_step_column!(::Nothing, step, step_index, evaluator) = nothing
 # Skip non-Float64 steps for the legacy recorder.
-_record_step_column!(::AbstractMatrix{Float64}, step, step_index, evaluator) = nothing
+_record_step_column!(::Matrix{Float64}, step, step_index, evaluator) = nothing
 
 const FloatTiledStep = Union{TiledCall{<:Any,<:Any,<:Any,<:Any,Float64},TiledConstant{Float64}}
 
 # Copy one Float64 step to the legacy matrix.
-function _record_step_column!(step_values::AbstractMatrix{Float64}, step::FloatTiledStep, step_index, evaluator::TiledEvaluator)
+function _record_step_column!(step_values::Matrix{Float64}, step::FloatTiledStep, step_index, evaluator::TiledEvaluator)
     tile = evaluator.tile
     @inbounds for row in 1:tile.n_samples
         step_values[step_index, tile.first_sample + row - 1] = _step_value(step, evaluator.matrices, row)
@@ -338,8 +338,19 @@ function _record_tile_times!(individual_times::AbstractMatrix{Float64}, evaluato
     return nothing
 end
 
-"""SR writes directly into the caller's single prediction matrix."""
+"""SR outputs always come from compiled output-node steps. Skip input lookups."""
 function _record_tile_outputs!(matrix::AbstractMatrix{Float64}, evaluator::TiledEvaluator, samples)
-    _record_output_matrix!(matrix, only(evaluator.output_refs), evaluator, samples)
+    _write_sr_tile!(matrix, only(evaluator.output_refs), evaluator.matrices, evaluator.tile)
+end
+
+"""Specialize on the single Float64 group and write consecutive individuals together."""
+function _write_sr_tile!(matrix, refs::Vector{TileRef{Group,Float64}}, matrices, tile) where {Group}
+    source = matrices[][Group]
+    @inbounds for row in 1:tile.n_samples
+        column = tile.first_sample + row - 1
+        for i in eachindex(refs)
+            matrix[i, column] = source[row, refs[i].index]
+        end
+    end
     return nothing
 end

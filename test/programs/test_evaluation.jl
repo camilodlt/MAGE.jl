@@ -160,3 +160,42 @@ end
         @test all(==(7), outputs[2])
     end
 end
+
+"""Deliberately disagree with the allocating implementation for a check failure."""
+function broken_image_copy(x; out = nothing)
+    out === nothing && return deepcopy(x)
+    fill!(out.img, first(intensity(0.0, 16).img))
+    return out
+end
+
+@testset "Public check catches a broken buffer implementation" begin
+    programs, arch, ml = evaluation_fixture(image = true)
+    programs[1][1][1].fn.fn = broken_image_copy
+    prepared = prepare_population(programs, arch, ml)
+    @test_throws AssertionError check(prepared, mixed_samples())
+end
+
+@testset "Constant addresses agree with the decoded interpreter" begin
+    fixture = _modular_function_program_fixture()
+    programs = MAGE.PopulationPrograms([MAGE.IndividualPrograms([fixture.full_program])])
+    for engine in (SequentialEvaluator(), InterpreterEvaluator(), CompiledEvaluator())
+        prepared = prepare_population(engine, programs, fixture.cfg_model, fixture.ml)
+        trace = StepValues(StepSelection(steps = [(1, 4)]))
+        evaluate_population!(zeros(Int, 1, 2), prepared, [(1234, 10), (10, 1234)];
+            step_values = trace, check = true)
+        @test trace.values[Int] == [5 5]
+        @test original_node(prepared, 1, 4) isa MAGE.ConstantNode
+    end
+end
+
+@testset "Mixed scalar output positions preserve their types" begin
+    args = evaluation_fixture(mixed = true)
+    samples = [(-0.0,), (NaN,), (1.25,)]
+    for engine in (CompiledEvaluator(), SequentialEvaluator(), InterpreterEvaluator())
+        prepared = prepare_population(engine, args...)
+        outputs = (zeros(2, 3), zeros(Int, 2, 3))
+        evaluate_population_threaded!(outputs, prepared, samples; tasks = 3, check = true)
+        @test all(outputs[1][i,j] === samples[j][1] for i in 1:2, j in 1:3)
+        @test all(==(7), outputs[2])
+    end
+end

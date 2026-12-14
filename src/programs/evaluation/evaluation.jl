@@ -22,6 +22,7 @@ struct PreparedPopulation{E,S}
     architecture::modelArchitecture
     library::MetaLibrary
     sequences::Vector{SequentialProgram}
+    sample_type::Type
     output_types::Vector{Type}
     state::S
     workers::Vector{S}
@@ -54,7 +55,8 @@ function prepare_population(evaluator::PopulationEvaluator, programs::Population
             state = [_graph_state(evaluator, PopulationSequentialProgram(seq), arch) for seq in sequences]
         end
     end
-    return PreparedPopulation(evaluator, programs, arch, ml, sequences, types, state, [state])
+    sample_type = Tuple{arch.inputs_types...}
+    return PreparedPopulation(evaluator, programs, arch, ml, sequences, sample_type, types, state, [state])
 end
 
 """Read output types directly from the decoded nodes, including for the interpreter."""
@@ -80,6 +82,9 @@ end
 function _graph_state(strategy::SREvaluator, graph, arch)
     _output_types(graph) == [Float64] || throw(ArgumentError("SR requires one Float64 output"))
     all(isbitstype, _value_types(graph)) || throw(ArgumentError("SR requires scalar values"))
+    # The SR writer indexes tile storage directly. Validate this invariant before @inbounds.
+    all(refs -> only(refs) isa PopulationSequentialTmpRef, graph.individual_outputs) ||
+        throw(ArgumentError("SR requires a computed output"))
     return TypedEvaluator(graph; engine = :tiled, batch_size = strategy.batch_size)
 end
 
@@ -116,7 +121,10 @@ _output_tuple(outputs) = outputs
 """Validate all shapes once before any unchecked stores or task scheduling."""
 function _validate_call(outputs, prepared, samples, times)
     Base.require_one_based_indexing(samples)
-    _check_sample_types(prepared.architecture.inputs_types, samples)
+    # A concrete tuple element type proves the layout for the entire batch.
+    if eltype(samples) !== prepared.sample_type || !isconcretetype(eltype(samples))
+        _check_sample_types(prepared.architecture.inputs_types, samples)
+    end
     shape = (length(prepared.programs), length(samples))
     if times !== nothing
         Base.require_one_based_indexing(times)

@@ -1,9 +1,3 @@
-# -*- coding::utf-8 -*-
-using Debugger
-import ThreadPools
-using MethodAnalysis
-using IOCapture
-
 """Evaluate one output in program order, retaining the node values until reset."""
 function evaluate_program(
         program::Program,
@@ -47,11 +41,6 @@ function _run_op(operation::Operation, program_inputs::SharedInput, return_type:
 
         @timeit_debug to "Calc res" res = evaluate_fn_wrapper(fn, inputs_values)
         @assert res isa return_type "$(fname) $(typeof.(inputs_values))"
-        if !(res isa return_type)
-            if isinteractive() && isdefined(Main, :infiltrate)
-                Main.infiltrate(@__MODULE__, Base.@locals, @__FILE__, @__LINE__)
-            end
-        end
         @timeit_debug to "Calc set res" t = @elapsed set_node_value!(calling_node, res)
     end
 end

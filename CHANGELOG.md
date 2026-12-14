@@ -21,6 +21,16 @@ the October 2026 updates; it is not a complete record of earlier development.
 
 ### Added
 
+- Prepare decoded populations once with `prepare_population` and use
+  `evaluate_population!` or `evaluate_population_threaded!` for typed,
+  symbolic regression, generic graph and reference interpreter runs.
+  Compare against the decoded interpreter with `check`.
+- Record selected intermediate values of any type with `StepValues` and
+  trace shared computations to every original node. Population graphs now
+  store local positions, so rebuild serialized graphs from older revisions.
+- Benchmark preparation and prediction separately with
+  `validation/evaluators_benchmark.jl`.
+
 - Add size-typed `SkiVector{S}` region properties with owned `SkiRegions{S}`
   geometry, per-element ids, and evaluator-pooled output buffers. Derived
   vectors share geometry during an evaluation. Replace property-specific

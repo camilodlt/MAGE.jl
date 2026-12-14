@@ -56,10 +56,8 @@ Pages = ["programs/node_decode_table.jl", "libraries/decode_version.jl"]
 
 ## Evaluating
 
-```@autodocs
-Modules = [MAGE]
-Pages = ["programs/evaluate.jl"]
-```
+See [Population evaluation](evaluation.md) for the default typed evaluator,
+the reference interpreter, step tracing and parallel samples.
 
 Evaluation runs each operation in order and caches its result on the calling
 node, so a node feeding several consumers is computed once. Between two samples
@@ -106,25 +104,26 @@ Pages = ["programs/compile/compile_program.jl"]
 
 ### Populations of compiled programs
 
-Compiling a whole population once and evaluating it as a batch is the fast path
-used by the multithreaded fitters.
+Use [Population evaluation](evaluation.md) for decoded programs. The graph
+API below also accepts manually assembled sequential programs.
 
-```@autodocs
-Modules = [MAGE]
-Pages = ["programs/compile/population_sequential_program.jl"]
+```@docs
+MAGE.PopulationSequentialProgram
+MAGE.PopulationSequentialWorkspace
+MAGE.evaluate_population_sequential_program
+MAGE.evaluate_population_sequential_program_with_time
+MAGE.evaluate_population_sequential_program_on_samples
 ```
 
-### Typed evaluation and step values
+See [Typed population evaluation](typed_population_engines.md) for the
+lower-level typed graph API.
 
-See [Typed population evaluation](typed_population_engines.md) for the API,
-proven types, engine selection, buffer pools, timing and ISA-CGP step values.
-
-Build one `TypedEvaluator` per task and generation, with that task's
-`BufferPool`. A graph whose types cannot be proven throws `TypedEvaluationError`.
-
-```@autodocs
-Modules = [MAGE]
-Pages = ["programs/compile/typed_population.jl"]
+```@docs
+MAGE.TypedEvaluator
+MAGE.TypedEvaluationError
+MAGE.evaluate_population_into!
+MAGE.evaluate_population_steps_into!
+MAGE.sequential_step_values
 ```
 
 ## Subgraph selection
