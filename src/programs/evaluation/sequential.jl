@@ -183,3 +183,29 @@ end
 function (population::PopulationSequentialProgram)(args...)
     return evaluate_population_sequential_program(population, args...)
 end
+
+"""A read-only graph paired with one task's temporary slots."""
+struct SequentialState
+    graph::PopulationSequentialProgram
+    workspace::PopulationSequentialWorkspace
+end
+
+"""Read output references directly into their destination matrices."""
+function _evaluate_samples!(state::SequentialState, samples, outputs, steps, times)
+    graph, workspace = state.graph, state.workspace
+    for (column, sample) in enumerate(samples)
+        values = _run_graph!(workspace, graph, sample, times !== nothing)
+        if steps !== nothing
+            for (id, value) in enumerate(values)
+                _record_step_value!(steps, id, column, value)
+            end
+        end
+        if outputs !== nothing
+            for (i, refs) in enumerate(graph.individual_outputs), (k, ref) in enumerate(refs)
+                outputs[k][i, column] = _owned(_read_population_ref(ref, sample, values))
+            end
+        end
+        _record_individual_times!(times, graph, workspace.step_times, column)
+    end
+    return nothing
+end

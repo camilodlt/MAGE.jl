@@ -53,6 +53,7 @@ struct BufferPool
     image_scratch::Dict{DataType,Any}    # sized type => two images of that type
 end
 
+# Register sized types now and allocate their buffers on demand.
 function BufferPool(run_types)
     non_bits_types = DataType[]
     buffers = Dict{DataType,Vector{Any}}()
@@ -68,6 +69,7 @@ function BufferPool(run_types)
     return BufferPool(non_bits_types, buffers, Dict{DataType,Any}(), Dict{DataType,Any}())
 end
 
+# Use the active types for a standalone graph.
 BufferPool(graph::PopulationSequentialProgram) = BufferPool(_value_types(graph))
 
 """

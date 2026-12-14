@@ -209,3 +209,45 @@ function _reference_sample!(state, sample, times, column)
     times[:, column] = elapsed
     return outputs
 end
+
+"""Copy one individual's output vector into the shared matrix layout."""
+function _write_reference!(outputs, values, individual, column)
+    outputs === nothing && return
+    for (k, value) in enumerate(values)
+        outputs[k][individual, column] = _owned(value)
+    end
+end
+
+"""Run the original population calls when intermediate results are not requested."""
+function _evaluate_samples!(state::InterpreterState, samples, outputs, ::Nothing, times)
+    for (column, sample) in enumerate(samples)
+        values = _reference_sample!(state, sample, times, column)
+        for (i, individual) in enumerate(values)
+            _write_reference!(outputs, individual, i, column)
+        end
+    end
+end
+
+"""Read the same individual calls before reset clears their intermediate values."""
+function _evaluate_samples!(state::InterpreterState, samples, outputs, recorders, times)
+    nodes = [_local_nodes(individual) for individual in state.programs]
+    types = state.architecture.chromosomes_types
+    for (column, sample) in enumerate(samples)
+        replace_shared_inputs!(state.programs, Any[sample...])
+        for (i, individual) in enumerate(state.programs)
+            try
+                if times === nothing
+                    values = evaluate_individual_programs(individual, types, state.library)
+                else
+                    times[i, column] = @elapsed values = evaluate_individual_programs(individual, types, state.library)
+                end
+                _write_reference!(outputs, values, i, column)
+                for (id, node) in enumerate(nodes[i])
+                    _record_step_value!(recorders[i], id, column, get_node_value(node))
+                end
+            finally
+                reset_programs!(individual)
+            end
+        end
+    end
+end

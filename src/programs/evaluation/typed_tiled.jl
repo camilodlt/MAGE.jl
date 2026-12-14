@@ -16,7 +16,7 @@
 #   _build_tiled_evaluator(graph, batch_size)                   from TypedEvaluator
 #   ├── _tile_layout(graph)                                     group and column of every step
 #   ├── per step: _build_tiled_step(graph, step, step_index, layout)
-#   │   ├── _prove_step / _prove_constant                       typed_population.jl
+#   │   ├── _prove_step / _prove_constant                       typed.jl
 #   │   └── _tile_ref(ref, layout)
 #   ├── _tiled_output_refs(graph, layout)
 #   └── _tile_matrices(layout, batch_size)
@@ -89,6 +89,7 @@ end
 # Building
 # ---------------------------------------------------------------------------
 
+# Prove all steps and allocate storage for one tile.
 function _build_tiled_evaluator(graph::PopulationSequentialProgram, batch_size::Int)
     if batch_size < 1
         throw(ArgumentError("batch_size must be positive"))
@@ -116,6 +117,7 @@ function _tile_layout(graph::PopulationSequentialProgram)
     return TileLayout(group_of_type, value_types, step_location, columns_per_group)
 end
 
+# Encode the callable, argument types and destination in a specialized step.
 function _build_tiled_step(graph, step::PopulationSequentialCallStep, step_index, layout::TileLayout)
     fn = _prove_step(graph, step, step_index)
     inputs = Tuple(_tile_ref(ref, layout) for ref in step.inputs)
@@ -126,16 +128,19 @@ function _build_tiled_step(graph, step::PopulationSequentialCallStep, step_index
         fn, caster, fallback, inputs, column)
 end
 
+# Resolve the column for a constant.
 function _build_tiled_step(graph, step::PopulationSequentialConstantStep, step_index, layout::TileLayout)
     _prove_constant(step, step_index)
     group, column = layout.step_location[step_index]
     return TiledConstant{step.return_type,group}(step.value, column)
 end
 
+# Encode the input position for direct sample access.
 function _tile_ref(ref::PopulationSequentialInputRef, layout::TileLayout)
     return TileRef{layout.group_of_type[ref.type],ref.type}(true, ref.input_index)
 end
 
+# Translate a step id to a typed matrix column.
 function _tile_ref(ref::PopulationSequentialTmpRef, layout::TileLayout)
     group, column = layout.step_location[ref.step_index]
     return TileRef{group,ref.type}(false, column)
@@ -151,11 +156,13 @@ function _tiled_output_refs(graph::PopulationSequentialProgram, layout::TileLayo
     return Tuple(_output_position_refs(graph, layout, position) for position in 1:n_positions)
 end
 
+# Gather the references for one output across individuals.
 function _output_position_refs(graph, layout, position)
     # A comprehension takes the type of its elements: all equal here, so concrete.
     return [_tile_ref(outputs[position], layout) for outputs in graph.individual_outputs]
 end
 
+# Allocate a tile for each concrete type.
 function _tile_matrices(layout::TileLayout, batch_size::Int)
     return Tuple(Matrix{T}(undef, batch_size, layout.columns_per_group[group])
                  for (group, T) in enumerate(layout.value_types))
@@ -165,6 +172,7 @@ end
 # Evaluating
 # ---------------------------------------------------------------------------
 
+# Execute a tile and its requested recorders before reusing storage.
 function _evaluate_samples!(evaluator::TiledEvaluator, samples, outputs, step_values, individual_times)
     Base.require_one_based_indexing(samples)
     tile = evaluator.tile
@@ -211,10 +219,13 @@ function _process_tiled_step!(evaluator, step, step_index, samples, step_values,
     return nothing
 end
 
+# Run a single step over the current tile.
 _run_step!(evaluator::TiledEvaluator, step, samples) = _run_on_tile!(step, evaluator.matrices, samples, evaluator.tile)
 
+# Exclude padding from the final tile timing.
 _samples_per_run(evaluator::TiledEvaluator) = evaluator.tile.n_samples
 
+# Read typed arguments and fill one column for all live rows.
 function _run_on_tile!(step::TiledCall{F,C,B,N,T,Group}, matrices, samples, tile::Tile) where {F,C,B,N,T,Group}
     matrix = matrices[][Group]
     # Only storage accesses are unchecked; the primitive retains its own bounds
@@ -228,6 +239,7 @@ function _run_on_tile!(step::TiledCall{F,C,B,N,T,Group}, matrices, samples, tile
     return nothing
 end
 
+# Fill the live part of the constant column.
 function _run_on_tile!(step::TiledConstant{T,Group}, matrices, samples, tile::Tile) where {T,Group}
     matrix = matrices[][Group]
     # References and sample types/shapes were checked before entering the engine.
@@ -249,6 +261,7 @@ end
 
 # Internal storage only: graph references and tile/sample bounds are validated
 # before execution. Keep the primitive itself outside this unchecked helper.
+# Resolve a proven input or temporary without allocating.
 @inline function _read(ref::TileRef{Group,T}, sample, matrices, row) where {Group,T}
     if ref.from_input
         return (@inbounds sample[ref.index])::T
@@ -260,8 +273,10 @@ end
 # Recording
 # ---------------------------------------------------------------------------
 
+# Skip outputs when harvesting steps alone.
 _record_tile_outputs!(::Nothing, evaluator::TiledEvaluator, samples) = nothing
 
+# Pair each output matrix with its typed references.
 function _record_tile_outputs!(outputs::Tuple, evaluator::TiledEvaluator, samples)
     # `map` over two tuples is unrolled at compile time: each output matrix is
     # written by a call specialised on its own type.
@@ -271,6 +286,7 @@ function _record_tile_outputs!(outputs::Tuple, evaluator::TiledEvaluator, sample
     return nothing
 end
 
+# Copy one output position from tile rows to sample columns.
 function _record_output_matrix!(matrix, refs, evaluator::TiledEvaluator, samples)
     Base.require_one_based_indexing(matrix)
     # Snapshot the tile and storage once. In particular, load the sample outside
@@ -291,11 +307,13 @@ end
 
 """Steps of every type but Float64 are not recorded (their `step_values` rows stay NaN)."""
 _record_step_column!(::Nothing, step, step_index, evaluator) = nothing
-_record_step_column!(::Matrix{Float64}, step, step_index, evaluator) = nothing
+# Skip non-Float64 steps for the legacy recorder.
+_record_step_column!(::AbstractMatrix{Float64}, step, step_index, evaluator) = nothing
 
 const FloatTiledStep = Union{TiledCall{<:Any,<:Any,<:Any,<:Any,Float64},TiledConstant{Float64}}
 
-function _record_step_column!(step_values::Matrix{Float64}, step::FloatTiledStep, step_index, evaluator::TiledEvaluator)
+# Copy one Float64 step to the legacy matrix.
+function _record_step_column!(step_values::AbstractMatrix{Float64}, step::FloatTiledStep, step_index, evaluator::TiledEvaluator)
     tile = evaluator.tile
     @inbounds for row in 1:tile.n_samples
         step_values[step_index, tile.first_sample + row - 1] = _step_value(step, evaluator.matrices, row)
@@ -303,16 +321,25 @@ function _record_step_column!(step_values::Matrix{Float64}, step::FloatTiledStep
     return nothing
 end
 
+# Read a computed tile cell.
 _step_value(step::TiledCall{F,C,B,N,T,Group}, matrices, row) where {F,C,B,N,T,Group} = matrices[][Group][row, step.column]
+# Read a constant tile cell.
 _step_value(step::TiledConstant{T,Group}, matrices, row) where {T,Group} = matrices[][Group][row, step.column]
 
 """Every sample of the tile gets the same per-sample step times (the tile time divided by its size)."""
 _record_tile_times!(::Nothing, evaluator::TiledEvaluator) = nothing
 
-function _record_tile_times!(individual_times::Matrix{Float64}, evaluator::TiledEvaluator)
+# Populate logical timings for each sample of this tile.
+function _record_tile_times!(individual_times::AbstractMatrix{Float64}, evaluator::TiledEvaluator)
     tile = evaluator.tile
     for row in 1:tile.n_samples
         _record_individual_times!(individual_times, evaluator.graph, evaluator.step_seconds, tile.first_sample + row - 1)
     end
+    return nothing
+end
+
+"""SR writes directly into the caller's single prediction matrix."""
+function _record_tile_outputs!(matrix::AbstractMatrix{Float64}, evaluator::TiledEvaluator, samples)
+    _record_output_matrix!(matrix, only(evaluator.output_refs), evaluator, samples)
     return nothing
 end

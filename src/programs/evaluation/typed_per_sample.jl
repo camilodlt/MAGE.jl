@@ -26,10 +26,10 @@
 #   _build_per_sample_evaluator(graph, pool)                  from TypedEvaluator
 #   ├── ValueSlot{T}() for every input and step
 #   ├── per step: _build_per_sample_step(graph, step, step_index, slots, pool, next_buffer_index)
-#   │   ├── _prove_step / _prove_constant                     typed_population.jl
+#   │   ├── _prove_step / _prove_constant                     typed.jl
 #   │   ├── _output_buffer(fn, step, step_index, pool, next_buffer_index)
 #   │   │   ├── _check_out_keyword(fn, step, step_index)
-#   │   │   └── _take_buffer!(pool, next_buffer_index, T)    typed_population_buffers.jl
+#   │   │   └── _take_buffer!(pool, next_buffer_index, T)    typed_buffers.jl
 #   │   └── _step_keywords(fn, step, buffer, pool)            out, float_scratch, image_scratch
 #   └── _per_sample_output_slots(graph, slots)
 #
@@ -50,6 +50,7 @@ filled before the steps run, and steps run in order, so an empty slot is never r
 """
 mutable struct ValueSlot{T}
     value::T
+    # Defer initialization until the producer executes.
     ValueSlot{T}() where {T} = new{T}()
 end
 
@@ -93,6 +94,7 @@ end
 # Building
 # ---------------------------------------------------------------------------
 
+# Allocate typed slots and bind each call to its inputs and storage.
 function _build_per_sample_evaluator(graph::PopulationSequentialProgram, pool::BufferPool)
     slots = (inputs = ValueSlot[ValueSlot{T}() for T in graph.input_types],
              steps = ValueSlot[ValueSlot{step.return_type}() for step in graph.steps])
@@ -105,6 +107,7 @@ function _build_per_sample_evaluator(graph::PopulationSequentialProgram, pool::B
         _output_types(graph), pool, zeros(length(steps)))
 end
 
+# Prove the call and bind its buffer keywords once.
 function _build_per_sample_step(graph, step::PopulationSequentialCallStep, step_index, slots, pool, next_buffer_index)
     fn = _prove_step(graph, step, step_index)
     buffer = _output_buffer(fn, step, step_index, pool, next_buffer_index)
@@ -113,12 +116,15 @@ function _build_per_sample_step(graph, step::PopulationSequentialCallStep, step_
     return PerSampleCall(fn, step.fn.caster, step.fn.fallback, inputs, slots.steps[step_index], buffer, keywords)
 end
 
+# Bind a proven constant to its destination.
 function _build_per_sample_step(graph, step::PopulationSequentialConstantStep, step_index, slots, pool, next_buffer_index)
     _prove_constant(step, step_index)
     return PerSampleConstant(step.value, slots.steps[step_index])
 end
 
+# Resolve an input slot.
 _slot(ref::PopulationSequentialInputRef, slots) = slots.inputs[ref.input_index]
+# Resolve an earlier result slot.
 _slot(ref::PopulationSequentialTmpRef, slots) = slots.steps[ref.step_index]
 
 """
@@ -178,6 +184,7 @@ end
 # Evaluating
 # ---------------------------------------------------------------------------
 
+# Fill inputs, compute steps and snapshot results before slot reuse.
 function _evaluate_samples!(evaluator::PerSampleEvaluator, samples, outputs, step_values, individual_times)
     for (sample_index, sample) in enumerate(samples)
         _fill_inputs!(evaluator.input_slots, sample)
@@ -191,6 +198,7 @@ function _evaluate_samples!(evaluator::PerSampleEvaluator, samples, outputs, ste
     return nothing
 end
 
+# Load the next sample into its typed slots.
 function _fill_inputs!(input_slots::Vector{ValueSlot}, sample::Tuple)
     for (position, slot) in enumerate(input_slots)
         _store!(slot, sample[position])
@@ -198,9 +206,12 @@ function _fill_inputs!(input_slots::Vector{ValueSlot}, sample::Tuple)
     return nothing
 end
 
+# Call a primitive and check the destination type.
 _run_step!(evaluator::PerSampleEvaluator, step::PerSampleCall, samples) = _store!(step.result, _call_step(step))
+# Store a constant in its result slot.
 _run_step!(evaluator::PerSampleEvaluator, step::PerSampleConstant, samples) = _store!(step.result, step.value)
 
+# Each invocation covers only the current sample.
 _samples_per_run(evaluator::PerSampleEvaluator) = 1
 
 """The step's function through its caster, or its fallback if either throws (as `safe_call`)."""
@@ -213,14 +224,17 @@ function _call_step(step::PerSampleCall)
     return value
 end
 
+# Collect the current values in argument order.
 _input_values(inputs::Vector{ValueSlot}) = Tuple(slot.value for slot in inputs)
 
 # ---------------------------------------------------------------------------
 # Recording
 # ---------------------------------------------------------------------------
 
+# Skip output copies for steps alone.
 _record_sample_outputs!(::Nothing, evaluator::PerSampleEvaluator, sample_index) = nothing
 
+# Copy each position into its own output matrix.
 function _record_sample_outputs!(outputs::Tuple, evaluator::PerSampleEvaluator, sample_index)
     for position in eachindex(evaluator.output_slots)
         _record_output_column!(outputs[position], evaluator.output_slots[position], sample_index)
@@ -228,6 +242,7 @@ function _record_sample_outputs!(outputs::Tuple, evaluator::PerSampleEvaluator, 
     return nothing
 end
 
+# Snapshot each individual before the next sample overwrites its slots.
 function _record_output_column!(matrix, slots::Vector{ValueSlot}, sample_index)
     for (individual, slot) in enumerate(slots)
         matrix[individual, sample_index] = _owned(slot.value)

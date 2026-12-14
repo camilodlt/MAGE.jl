@@ -12,3 +12,104 @@ using MAGE, Test
     @test times[1] >= 0
     @test all(isnothing, _program_calling_node_values(state.programs[1]))
 end
+
+"""A deterministic image primitive with the same result with and without a buffer."""
+function evaluation_image(x; out = nothing)
+    out === nothing && return deepcopy(x)
+    out.img .= x.img
+    return out
+end
+
+"""Make two individuals with shared wrappers and distinct genome nodes."""
+function evaluation_fixture(; image = false, mixed = false, transform = identity)
+    T = image ? I16 : Float64
+    types = mixed ? Type[T, Int] : Type[T]
+    indices = collect(eachindex(types))
+    arch = modelArchitecture([T], [1], types, types, indices)
+    ml = _modular_function_program_fixture().ml
+    fallback = image ? (() -> intensity(0.0, 16)::I16) : (() -> 0.0)
+    fn = FunctionWrapper(image ? evaluation_image : transform, :transform, nothing, fallback)
+    count = FunctionWrapper(x -> 7, :count, nothing, () -> 0)
+    individuals = MAGE.IndividualPrograms[]
+    for _ in 1:2
+        inputs = MAGE.SharedInput([MAGE.InputNode(nothing, 1, 1, 1)])
+        promise = OperationInput(InputPromise(1), 1, T)
+        a = MAGE.CGPNode(nothing, 2, 1, 1)
+        b = MAGE.CGPNode(nothing, 3, 2, 1)
+        out = MAGE.OutputNode(nothing, 4, 3, 1)
+        ops = [Operation(fn, a, [promise]), Operation(fn, b, [promise]),
+               Operation(fn, out, [OperationInput(b, 1, T)])]
+        programs = [Program(ops, inputs)]
+        if mixed
+            other = MAGE.OutputNode(nothing, 5, 4, 2)
+            push!(programs, Program([Operation(count, other, [promise])], inputs))
+        end
+        push!(individuals, MAGE.IndividualPrograms(programs))
+    end
+    return MAGE.PopulationPrograms(individuals), arch, ml
+end
+
+"""Check allocations inside a specialized function, excluding Julia's global scope."""
+sr_bytes(outputs, prepared, samples) = @allocated evaluate_population!(outputs, prepared, samples)
+
+@testset "Population interface and step addresses" begin
+    samples = [(-0.0,), (NaN,), (Inf,), (3.0,), (-2.0,)]
+    args = evaluation_fixture()
+    default = prepare_population(args...)
+    @test default.state isa MAGE.TiledEvaluator
+    for engine in (CompiledEvaluator(), CompiledEvaluator(engine = :per_sample),
+                   SequentialEvaluator(), InterpreterEvaluator(), SREvaluator(batch_size = 2)), merge in (true, false)
+        prepared = prepare_population(engine, args...; merge)
+        @test check(prepared, samples)
+        predicted = evaluate_population(prepared, samples)
+        @test all(predicted[i,j] === samples[j][1] for i in 1:2, j in eachindex(samples))
+        times = fill(-1.0, size(predicted))
+        trace = StepValues(StepSelection(steps = [(2, 2)]))
+        evaluate_population!(predicted, prepared, samples; step_values = trace, individual_times = times, check = true)
+        @test all(>=(0), times)
+        id = only(trace.ids[Float64])
+        @test (2, 2) in trace.origins[id]
+        @test original_node(prepared, 2, 2) === args[1][2][1][2].calling_node
+        @test all(trace.values[Float64][1,j] === samples[j][1] for j in eachindex(samples))
+        if merge && !(engine isa InterpreterEvaluator)
+            @test trace.origins[id] == [(1, 1), (1, 2), (2, 1), (2, 2)]
+        end
+        selected = StepValues(StepSelection(steps = [1]))
+        evaluate_population!(nothing, prepared, samples; step_values = selected)
+        @test selected.ids[Float64] == [1]
+    end
+    sr = prepare_population(SREvaluator(), args...)
+    outputs = evaluate_population(sr, samples)
+    sr_bytes(outputs, sr, samples)
+    @test sr_bytes(outputs, sr, samples) == 0
+    outputs[1,1] = 0.0
+    @test_throws AssertionError MAGE._check_reference(outputs, sr, samples)
+end
+
+@testset "Images, mixed types and selected rows" begin
+    samples = mixed_samples()
+    for mixed in (true, false)
+        args = evaluation_fixture(; image = true, mixed)
+        @test_throws ArgumentError prepare_population(SREvaluator(), args...)
+        for engine in (CompiledEvaluator(), SequentialEvaluator(), InterpreterEvaluator()), merge in (true, false)
+            prepared = prepare_population(engine, args...; merge)
+            @test check(prepared, samples)
+            trace = StepValues()
+            images = Matrix{I16}(undef, 2, length(samples))
+            outputs = mixed ? (images, zeros(Int, size(images))) : (images,)
+            evaluate_population!(outputs, prepared, samples; step_values = trace, check = true)
+            @test MAGE._identical(images[1,1], samples[1][1])
+            @test images[1,1].img !== trace.values[I16][1,1].img
+            @test MAGE._identical(trace.values[I16][1,1], samples[1][1])
+            if mixed
+                @test all(==(7), outputs[2])
+                for selection in (StepSelection(types = [Int]), StepSelection(chromosomes = [2]))
+                    selected = StepValues(selection)
+                    evaluate_population!(nothing, prepared, samples; step_values = selected)
+                    @test only(keys(selected.values)) === Int
+                    @test all(==(7), selected.values[Int])
+                end
+            end
+        end
+    end
+end
