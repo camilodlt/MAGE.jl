@@ -189,10 +189,10 @@ module MAGE
     include("programs/evaluate.jl")
     include("programs/compile/compile_program.jl")
     include("programs/compile/population_sequential_program.jl")
-    include("programs/compile/typed_population_buffers.jl")
-    include("programs/compile/typed_population.jl")
-    include("programs/compile/typed_population_tiled.jl")
-    include("programs/compile/typed_population_per_sample.jl")
+    include("programs/evaluation/typed_buffers.jl")
+    include("programs/evaluation/typed.jl")
+    include("programs/evaluation/typed_tiled.jl")
+    include("programs/evaluation/typed_per_sample.jl")
     export evaluate_population_into!, TypedEvaluator, BufferPool, TypedEvaluationError
 
     export InputPromise, OperationInput, Operation, Program
