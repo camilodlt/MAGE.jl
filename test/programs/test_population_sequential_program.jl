@@ -202,3 +202,15 @@ end
     @test size(timed_individual_times) == (3, length(sample_args))
     @test all(time -> time >= 0.0, timed_individual_times)
 end
+
+@testset "Origins retain duplicates and follow incremental insertion" begin
+    sequence, _, _ = _population_structural_fixture()
+    push!(sequence.steps, sequence.steps[1])
+    graph = PopulationSequentialProgram(sequence)
+    @test graph.individual_local_steps == [[1, 2, 3, 4, 1]]
+    @test graph.individual_step_ids == [[1, 2, 3, 4]]
+    @test step_origins(graph, 1) == [(1, 1), (1, 5)]
+    push!(graph, sequence)
+    @test step_origins(graph, 1) == [(1, 1), (1, 5), (2, 1), (2, 5)]
+    @test original_node([sequence, sequence], 2, 5) === sequence.steps[1].original_node
+end

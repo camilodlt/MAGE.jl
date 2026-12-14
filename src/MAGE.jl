@@ -200,6 +200,7 @@ module MAGE
     export SequentialProgramInputRef, SequentialTmpRef, NoTypeAssertion
     export PopulationSequentialProgram, PopulationSequentialWorkspace
     export evaluate_population_sequential_program
+    export step_origins, original_node
     export evaluate_population_sequential_program_with_time
     export evaluate_population_sequential_program_on_samples
     export compile_program, sequential_source

@@ -73,6 +73,12 @@ end
 # Public Containers
 ############################
 
+"""Offsets delimit each global step's contiguous slice of local addresses."""
+struct StepOrigins
+    offsets::Vector{Int}
+    addresses::Vector{Tuple{Int,Int}}
+end
+
 """
     PopulationSequentialProgram()
 
@@ -85,7 +91,8 @@ from separately rebuilt libraries are deliberately not considered identical.
 
 `individual_outputs[i]` identifies the shared values that form program `i`'s
 output tuple. `individual_step_ids[i]` identifies the shared steps used by
-program `i`; it is used only to sum logical per-program runtimes.
+program `i` for logical timing. `individual_local_steps[i][k]` preserves every
+position in the original sequential program, including repeated computations.
 
 `evaluate_population_sequential_program(population, args...)` returns a vector
 in insertion order. Its `i`th value is the same output tuple as evaluating the
@@ -95,6 +102,9 @@ mutable struct PopulationSequentialProgram <: Function
     steps::Vector{AbstractPopulationSequentialStep}
     individual_outputs::Vector{Vector{AbstractPopulationSequentialRef}}
     individual_step_ids::Vector{Vector{Int}}
+    individual_local_steps::Vector{Vector{Int}}
+    origins::Union{Nothing,StepOrigins}
+    origins_lock::ReentrantLock
     input_types::Vector{Type}
     structural_key_to_step::Dict{AbstractPopulationSequentialKey, Int}
     has_input_layout::Bool
@@ -116,6 +126,9 @@ function PopulationSequentialProgram()
         AbstractPopulationSequentialStep[],
         Vector{Vector{AbstractPopulationSequentialRef}}(),
         Vector{Vector{Int}}(),
+        Vector{Vector{Int}}(),
+        nothing,
+        ReentrantLock(),
         Type[],
         Dict{AbstractPopulationSequentialKey, Int}(),
         false,
@@ -167,14 +180,14 @@ end
 """Translate one local ref after its local temporary producers are resolved."""
 function _population_ref(
         local_ref::SequentialProgramInputRef,
-        ::Dict{Int, Int},
+        ::Vector{Int},
     )::PopulationSequentialInputRef
     return PopulationSequentialInputRef(local_ref.input_index, local_ref.type)
 end
 
 function _population_ref(
         local_ref::SequentialTmpRef,
-        local_step_to_global::Dict{Int, Int},
+        local_step_to_global::Vector{Int},
     )::PopulationSequentialTmpRef
     global_step_index = get(local_step_to_global, local_ref.tmp_index, 0)
     @assert global_step_index > 0 "Sequential tmp $(local_ref.tmp_name) was used before its producing step was translated"
@@ -245,13 +258,10 @@ function Base.push!(
     _assert_population_input_layout!(population, seq)
 
     # Local tmp indices are sequential-step indices; mapped values are global-step indices.
-    local_step_to_global = Dict{Int, Int}()
+    local_step_to_global = Int[]
 
-    # This becomes the individual's active graph for logical time accounting.
-    individual_step_ids = Int[]
-
-    for (local_step_index, local_step) in enumerate(seq.steps)
-    # Phase 1: translate each local step's inputs into population-wide refs.
+    for local_step in seq.steps
+        # Phase 1: translate each local step's inputs into population-wide refs.
         translated_inputs = if local_step isa SequentialCallStep
             AbstractPopulationSequentialRef[
                 _population_ref(local_input, local_step_to_global) for
@@ -271,8 +281,7 @@ function Base.push!(
             population.structural_key_to_step[key] = global_step_index
         end
 
-        local_step_to_global[local_step_index] = global_step_index
-        push!(individual_step_ids, global_step_index)
+        push!(local_step_to_global, global_step_index)
     end
 
     # Phase 3: translate outputs after all of their producers are known.
@@ -281,9 +290,44 @@ function Base.push!(
     ]
 
     push!(population.individual_outputs, output_refs)
-    push!(population.individual_step_ids, unique(individual_step_ids))
+    push!(population.individual_local_steps, local_step_to_global)
+    push!(population.individual_step_ids, unique(local_step_to_global))
+    population.origins = nothing  # A new individual can reuse any existing step.
     return population
 end
+
+"""Count addresses first so even widely shared steps need no separate allocation."""
+function StepOrigins(graph::PopulationSequentialProgram)
+    offsets = zeros(Int, length(graph.steps) + 1)
+    offsets[1] = 1
+    for ids in graph.individual_local_steps, id in ids
+        offsets[id + 1] += 1
+    end
+    cumsum!(offsets, offsets)
+    addresses = Vector{Tuple{Int,Int}}(undef, offsets[end] - 1)
+    cursor = copy(offsets)
+    for (individual, ids) in enumerate(graph.individual_local_steps)
+        for (position, id) in enumerate(ids)
+            addresses[cursor[id]] = (individual, position)
+            cursor[id] += 1
+        end
+    end
+    return StepOrigins(offsets, addresses)
+end
+
+"""Return all `(individual, local_position)` pairs for a global step as a read-only-by-convention view."""
+function step_origins(graph::PopulationSequentialProgram, id::Int)
+    index = lock(graph.origins_lock) do
+        if graph.origins === nothing
+            graph.origins = StepOrigins(graph)
+        end
+        graph.origins
+    end
+    return view(index.addresses, index.offsets[id]:(index.offsets[id + 1] - 1))
+end
+
+"""Look up the genome node at a local position in a vector of sequential programs."""
+original_node(sequences, individual, position) = sequences[individual].steps[position].original_node
 
 ############################
 # Population IR Interpreter

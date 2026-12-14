@@ -149,7 +149,8 @@ order (repeated computations included), with each step's original node.
 Non-Float64 steps are NaN.
 """
 function sequential_step_values(program::SequentialProgram, samples)
-    graph, graph_step_of = _single_program_graph(program)
+    graph = PopulationSequentialProgram(program)
+    graph_step_of = only(graph.individual_local_steps)
     step_values = Matrix{Float64}(undef, length(graph.steps), length(samples))
     evaluate_population_steps_into!(step_values, graph, samples)
     original_nodes = [step.original_node for step in program.steps]
@@ -560,34 +561,3 @@ end
 
 """Exact equality: `===` for numbers (NaN and signed zeros included); pixelwise for images (image_utils.jl)."""
 _identical(a, b) = a === b
-
-# ---------------------------------------------------------------------------
-# sequential_step_values helper
-# ---------------------------------------------------------------------------
-
-"""
-A graph holding one program, merging its repeated computations, and for each of
-the program's steps the graph step that computes it.
-"""
-function _single_program_graph(program::SequentialProgram)
-    graph = PopulationSequentialProgram()
-    _assert_population_input_layout!(graph, program)
-    graph_step_of_program_step = Dict{Int,Int}()
-    graph_step_of = Int[]
-    for (program_step_index, step) in enumerate(program.steps)
-        refs = AbstractPopulationSequentialRef[]
-        if step isa SequentialCallStep
-            refs = AbstractPopulationSequentialRef[_population_ref(ref, graph_step_of_program_step) for ref in step.inputs]
-        end
-        key = _population_step_key(step, refs)
-        graph_step = get(graph.structural_key_to_step, key, 0)
-        if graph_step == 0
-            push!(graph.steps, _population_step(step, refs))
-            graph_step = length(graph.steps)
-            graph.structural_key_to_step[key] = graph_step
-        end
-        graph_step_of_program_step[program_step_index] = graph_step
-        push!(graph_step_of, graph_step)
-    end
-    return graph, graph_step_of
-end
