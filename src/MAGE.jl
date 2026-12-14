@@ -189,6 +189,7 @@ module MAGE
     include("programs/evaluate.jl")
     include("programs/compile/compile_program.jl")
     include("programs/compile/population_sequential_program.jl")
+    include("programs/evaluation/sequential.jl")
     include("programs/evaluation/typed_buffers.jl")
     include("programs/evaluation/typed.jl")
     include("programs/evaluation/typed_tiled.jl")

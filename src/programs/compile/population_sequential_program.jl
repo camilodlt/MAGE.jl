@@ -110,17 +110,7 @@ mutable struct PopulationSequentialProgram <: Function
     has_input_layout::Bool
 end
 
-"""Reusable, thread-local storage for evaluating one sample.
-
-`values` and `step_times` each have one slot per merged step. A workspace must
-not be used concurrently by two threads; the batched evaluator creates one
-workspace per Julia thread.
-"""
-mutable struct PopulationSequentialWorkspace
-    values::Vector{Any}
-    step_times::Vector{Float64}
-end
-
+"""Start an empty graph without an input layout."""
 function PopulationSequentialProgram()
     return PopulationSequentialProgram(
         AbstractPopulationSequentialStep[],
@@ -135,6 +125,7 @@ function PopulationSequentialProgram()
     )
 end
 
+"""Start a graph with one individual."""
 function PopulationSequentialProgram(seq::SequentialProgram)
     population = PopulationSequentialProgram()
     push!(population, seq)
@@ -151,11 +142,7 @@ function PopulationSequentialProgram(sequences::AbstractVector{<:SequentialProgr
     return population
 end
 
-function PopulationSequentialWorkspace(population::PopulationSequentialProgram)
-    n_steps = length(population.steps)
-    return PopulationSequentialWorkspace(Vector{Any}(undef, n_steps), zeros(n_steps))
-end
-
+# Count inserted programs, including those sharing all their steps.
 Base.length(population::PopulationSequentialProgram) = length(population.individual_outputs)
 
 ############################
@@ -185,6 +172,7 @@ function _population_ref(
     return PopulationSequentialInputRef(local_ref.input_index, local_ref.type)
 end
 
+"""Resolve a local temporary through its producer."""
 function _population_ref(
         local_ref::SequentialTmpRef,
         local_step_to_global::Vector{Int},
@@ -212,6 +200,7 @@ function _population_step_key(
     )
 end
 
+"""Key a constant independently of its position."""
 function _population_step_key(
         step::SequentialConstantStep,
         ::Vector{AbstractPopulationSequentialRef},
@@ -232,6 +221,7 @@ function _population_step(
     )
 end
 
+"""Retain the constant value and its declared type."""
 function _population_step(
         step::SequentialConstantStep,
         ::Vector{AbstractPopulationSequentialRef},
@@ -328,173 +318,3 @@ end
 
 """Look up the genome node at a local position in a vector of sequential programs."""
 original_node(sequences, individual, position) = sequences[individual].steps[position].original_node
-
-############################
-# Population IR Interpreter
-############################
-
-"""Read one input argument or one already-evaluated global temporary."""
-function _read_population_ref(
-        ref::PopulationSequentialInputRef,
-        args::Tuple,
-        ::Vector{Any},
-    )
-    return args[ref.input_index]
-end
-
-function _read_population_ref(
-        ref::PopulationSequentialTmpRef,
-        ::Tuple,
-        values::Vector{Any},
-    )
-    return values[ref.step_index]
-end
-
-"""Execute one global step with the same safe-call semantics as `SequentialProgram`."""
-function _interpret_population_step(
-        step::PopulationSequentialConstantStep,
-        ::Tuple,
-        ::Vector{Any},
-    )
-    return step.value
-end
-
-function _interpret_population_step(
-        step::PopulationSequentialCallStep,
-        args::Tuple,
-        values::Vector{Any},
-    )
-    input_values = Any[
-        _read_population_ref(input, args, values) for input in step.inputs
-    ]
-    return safe_call(step.fn, input_values...; return_type = step.return_type_policy)
-end
-
-"""Recover one output tuple per individual from the completed shared workspace."""
-function _population_outputs(
-        population::PopulationSequentialProgram,
-        args::Tuple,
-        values::Vector{Any},
-    )
-    outputs = Vector{Any}(undef, length(population))
-    for individual_index in eachindex(population.individual_outputs)
-        output_refs = population.individual_outputs[individual_index]
-        outputs[individual_index] = Tuple(
-            _read_population_ref(output_ref, args, values) for output_ref in output_refs
-        )
-    end
-    return outputs
-end
-
-"""
-    evaluate_population_sequential_program(population, args...; workspace=nothing)
-
-Evaluate every merged graph step once for one sample. The returned vector is in
-insertion order, and result `i` equals the output tuple of the `i`th inserted
-`SequentialProgram` evaluated on `args...`.
-
-Pass a workspace only when the caller guarantees it is not shared by concurrent
-evaluations; this avoids allocating temporary-value storage per sample.
-"""
-function evaluate_population_sequential_program(
-        population::PopulationSequentialProgram,
-        args...;
-        workspace::Union{Nothing, PopulationSequentialWorkspace} = nothing,
-    )
-    @assert population.has_input_layout "Cannot evaluate an empty PopulationSequentialProgram"
-    @assert length(args) == length(population.input_types) "Expected $(length(population.input_types)) inputs, got $(length(args))"
-
-    active_workspace = isnothing(workspace) ? PopulationSequentialWorkspace(population) : workspace
-    @assert length(active_workspace.values) == length(population.steps) "Workspace does not match the population graph size"
-
-    argument_tuple = Tuple(args)
-    for (step_index, step) in enumerate(population.steps)
-        active_workspace.values[step_index] =
-            _interpret_population_step(step, argument_tuple, active_workspace.values)
-    end
-    return _population_outputs(population, argument_tuple, active_workspace.values)
-end
-
-"""
-    evaluate_population_sequential_program_with_time(population, args...; workspace=nothing)
-
-Each shared step is timed once physically. The function returns the normal
-population outputs and one logical runtime per individual, obtained by summing
-the timings of the unique shared steps used by that individual.
-"""
-function evaluate_population_sequential_program_with_time(
-        population::PopulationSequentialProgram,
-        args...;
-        workspace::Union{Nothing, PopulationSequentialWorkspace} = nothing,
-    )
-    @assert population.has_input_layout "Cannot evaluate an empty PopulationSequentialProgram"
-    @assert length(args) == length(population.input_types) "Expected $(length(population.input_types)) inputs, got $(length(args))"
-
-    active_workspace = isnothing(workspace) ? PopulationSequentialWorkspace(population) : workspace
-    @assert length(active_workspace.values) == length(population.steps) "Workspace does not match the population graph size"
-
-    argument_tuple = Tuple(args)
-    for (step_index, step) in enumerate(population.steps)
-        active_workspace.step_times[step_index] = @elapsed begin
-            active_workspace.values[step_index] =
-                _interpret_population_step(step, argument_tuple, active_workspace.values)
-        end
-    end
-
-    individual_times = Float64[
-        sum(active_workspace.step_times[step_index] for step_index in step_ids) for
-            step_ids in population.individual_step_ids
-    ]
-    return _population_outputs(population, argument_tuple, active_workspace.values), individual_times
-end
-
-"""
-    evaluate_population_sequential_program_on_samples(population, sample_args; measure_time=false)
-
-Evaluate input tuples in parallel over samples. Every Julia thread owns one
-workspace and every sample writes to an independent result slot. With timing,
-the second returned value has shape `(n_individuals, n_samples)`.
-"""
-function evaluate_population_sequential_program_on_samples(
-        population::PopulationSequentialProgram,
-        sample_args::AbstractVector{<:Tuple};
-        measure_time::Bool = false,
-    )
-    @assert population.has_input_layout "Cannot evaluate an empty PopulationSequentialProgram"
-
-    sample_outputs = Vector{Any}(undef, length(sample_args))
-    individual_times = measure_time ? zeros(length(population), length(sample_args)) : nothing
-
-    # Give each worker its own workspace. Thread IDs need not start at one
-    # in the default pool (Julia 1.12 may reserve thread 1 for :interactive).
-    workspaces = [PopulationSequentialWorkspace(population) for _ in 1:Threads.nthreads()]
-    worker_count = length(workspaces)
-    Threads.@threads :static for worker_index in eachindex(workspaces)
-        workspace = workspaces[worker_index]
-        for offset in worker_index:worker_count:length(sample_args)
-            sample_index = firstindex(sample_args) + offset - 1
-            args = sample_args[sample_index]
-
-            if measure_time
-                outputs, times = evaluate_population_sequential_program_with_time(
-                    population,
-                    args...;
-                    workspace = workspace,
-                )
-                sample_outputs[sample_index] = outputs
-                individual_times[:, sample_index] = times
-            else
-                sample_outputs[sample_index] = evaluate_population_sequential_program(
-                    population,
-                    args...;
-                    workspace = workspace,
-                )
-            end
-        end
-    end
-    return measure_time ? (sample_outputs, individual_times) : sample_outputs
-end
-
-function (population::PopulationSequentialProgram)(args...)
-    return evaluate_population_sequential_program(population, args...)
-end
