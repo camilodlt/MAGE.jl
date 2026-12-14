@@ -4,186 +4,7 @@ import ThreadPools
 using MethodAnalysis
 using IOCapture
 
-# MAXTIME = parse(Float64, get(ENV, "MAGE_MAXTIME", "0.5"))
-
-"""
-    @timeout(seconds, expr_to_run, expr_when_fails)
-
-Simple macro to run an expression with a timeout of `seconds`. If the `expr_to_run` fails to finish in `seconds` seconds, `expr_when_fails` is returned.
-
-# Example
-```julia
-x = @timeout 1 begin
-    sleep(1.1)
-    println("done")
-    1
-end "failed"
-
-```
-"""
-# macro timeoutm(seconds, expr_to_run, expr_when_fails)
-#     quote
-#         #tsk = @task $(esc(expr_to_run))
-#         #schedule(tsk)
-#         # tsk = Threads.@spawn $(esc(expr_to_run))
-#         # println("$(Threads.threadid(tsk))")
-#         MAGE_RESULT = []
-#         tsk = @async Threads.@threads for i = 1:1
-#             # tsk = @async ThreadPools.@bthreads for i = 1:1
-#             r = $(esc(expr_to_run))
-#             # print(r)
-#             push!(MAGE_RESULT, r)
-#         end
-#         # print(MAGE_RESULT)
-#         id = Threads.threadid(tsk)
-#         # println("$(Threads.threadid(tsk))")
-
-#         t = Timer($(esc(seconds))) do timer
-#             try
-
-#                 # print(MAGE_RESULT)
-#                 new_id = Threads.threadid(tsk)
-#                 if new_id != id
-#                     @error "TASK DO NOT HAVE THE SAME ID"
-#                 end
-#                 # istaskdone(tsk) || schedule(tsk, ErrorException("stop"), error = true) # Base.throwto(tsk, InterruptException())
-#                 # schedule(stop, :stop, error = true)
-#                 istaskdone(tsk) || Base.throwto(tsk, InterruptException())
-#                 GC.gc()
-#             catch e
-#                 @info e
-#             end
-#         end
-#         try
-#             # println("Fetch")
-#             # r = fetch(tsk)
-#             # close(t)
-#             # print(r)
-#             fetch(tsk)
-#             MAGE_RESULT[1]
-
-#         catch
-#             # println("Fails")
-#             $(esc(expr_when_fails))
-#             # close(t)
-#             # r
-#             # nothing
-#         end
-#     end
-# end
-# macro timeout_working(seconds, expr_to_run, expr_when_fails)
-#     quote
-#         MAGE_RESULT = []
-#         tsk = @async ThreadPools.@bthreads for i = 1:1
-#             r = $(esc(expr_to_run))
-#             # print(r)
-#             push!(MAGE_RESULT, r)
-#         end
-#         id = Threads.threadid(tsk)
-#         t = Timer($(esc(seconds))) do timer
-#             try
-#                 new_id = Threads.threadid(tsk)
-#                 if new_id != id
-#                     @error "TASK DO NOT HAVE THE SAME ID"
-#                 end
-#                 istaskdone(tsk) || Base.throwto(tsk, InterruptException())
-#                 GC.gc()
-#             catch e
-#                 @info e
-#             end
-#         end
-#         try
-#             fetch(tsk)
-#             MAGE_RESULT[1]
-#         catch
-#             $(esc(expr_when_fails))
-#         end
-#     end
-# end
-
-# function timeout(seconds, expr_ok, expr_bad)
-#     MAGE_RESULT = []
-#     tsk = @async ThreadPools.@bthreads for i = 1:1
-#         @info "Spawning task to worker"
-#         r = expr_ok()
-#         push!(MAGE_RESULT, r)
-#     end
-#     id = Threads.threadid(tsk)
-#     @info "Task has id $id"
-#     t = Timer(seconds) do timer
-#         @info "Time is up"
-#         try
-#             new_id = Threads.threadid(tsk)
-#             if new_id != id
-#                 @error "TASK DO NOT HAVE THE SAME ID"
-#             end
-#             @info "Killing task"
-#             istaskdone(tsk) || Base.throwto(tsk, InterruptException())
-#             @info "Task killed"
-#             #GC.gc()
-#             #@warn "GC"
-#         catch e
-#             @info e
-#         end
-#     end
-#     try
-#         #@warn "Fetching data"
-#         fetch(tsk)
-#         @info "Task is fetched"
-#         close(t)
-#         return MAGE_RESULT[1]
-#     catch
-#         @info "Giving bad return"
-#         close(t)
-#         return expr_bad()
-#     end
-# end
-
-# function timeout2(seconds, expr_ok, expr_bad)
-#     MAGE_RESULT = []
-#     # tsk = ThreadPools.@tspawnat 2 begin
-#     #     @info "Spawning task to worker"
-#     #     push!(MAGE_RESULT, expr_ok())
-#     # end
-#     tsk = @async ThreadPools.@bthreads for i = 1:1
-#         push!(MAGE_RESULT, expr_ok())
-#     end
-
-#     id = Threads.threadid(tsk)
-#     @info "Task has id $id"
-#     t = Timer(seconds) do timer
-#         @info "Time is up"
-#         try
-#             new_id = Threads.threadid(tsk)
-#             if new_id != id
-#                 @error "TASK DO NOT HAVE THE SAME ID"
-#             end
-#             @info "Killing task"
-#             istaskdone(tsk) || schedule(tsk, InterruptException(), error = true)
-#             @info "Task killed"
-#             #GC.gc()
-#             #@warn "GC"
-#         catch e
-#             @info e
-#         end
-#     end
-#     try
-#         #@warn "Fetching data"
-#         wait(tsk)
-#         @info "Task is fetched"
-#         close(t)
-#         return MAGE_RESULT[1]
-#     catch
-#         @info "Giving bad return"
-#         if !istaskfailed(tsk)
-#             schedule(tsk, InterruptException(), error = true)
-#         end
-#         close(t)
-#         return expr_bad()
-#     end
-# end
-
-
+"""Evaluate one output in program order, retaining the node values until reset."""
 function evaluate_program(
         program::Program,
         chromosomes_types::Vector{<:T},
@@ -209,12 +30,13 @@ function evaluate_program(
     return get_node_value(calling_node)
 end
 
+"""Reject operations without an interpreter implementation."""
 function _run_op(::AbstractOperation, ::SharedInput, return_type::Type{T}) where {T}
     throw("NOT IMPLEMENTED")
 end
 
+"""Evaluate an operation once even when several outputs need its result."""
 function _run_op(operation::Operation, program_inputs::SharedInput, return_type::Type{T}) where {T}
-    # operation = program[idx_op]
     fn, calling_node, inputs = (operation.fn, operation.calling_node, operation.inputs)
     return if calling_node.value === nothing
         @timeit_debug to "Extract inputs for eval" inputs_values =
@@ -234,6 +56,7 @@ function _run_op(operation::Operation, program_inputs::SharedInput, return_type:
     end
 end
 
+"""Resolve a node or input promise to its current value."""
 @inline function _extract_input_for_eval(input::OperationInput, program_inputs::SharedInput)
     R_node = _extract_input_node_from_operationInput(program_inputs, input)
     node = @unwrap_or R_node throw(
@@ -242,6 +65,7 @@ end
     return get_node_value(node)
 end
 
+"""Collect the arguments in operation order."""
 @inline function _extract_inputs_for_eval(
         inputs::Vector{OperationInput},
         program_inputs::SharedInput,
@@ -251,6 +75,7 @@ end
     return collect(inputs_values)
 end
 
+"""Evaluate all outputs of one individual without clearing its nodes."""
 function evaluate_individual_programs(
         individual_programs::IndividualPrograms,
         chromosomes_types::Vector{<:T},
@@ -267,6 +92,7 @@ function evaluate_individual_programs(
     return ind_outputs
 end
 
+"""Read one individual and clear its intermediate results."""
 function eval_and_reset(
         idx_ind::Int,
         population_programs::PopulationPrograms,
@@ -284,6 +110,7 @@ function eval_and_reset(
     reset_programs!(ind_p)
     return o
 end
+"""Measure individual evaluation, excluding reset."""
 function eval_and_reset_with_time(
         idx_ind::Int,
         population_programs::PopulationPrograms,
@@ -302,6 +129,7 @@ function eval_and_reset_with_time(
     return (o, t)
 end
 
+"""Run the reference interpreter on an already injected sample and reset the population."""
 function evaluate_population_programs(
         population_programs::PopulationPrograms,
         model_architecture::modelArchitecture,
@@ -322,6 +150,7 @@ function evaluate_population_programs(
     return pop_outputs
 end
 
+"""Return reference outputs and one elapsed time per individual."""
 function evaluate_population_programs_with_time(
         population_programs::PopulationPrograms,
         model_architecture::modelArchitecture,
@@ -348,4 +177,35 @@ function evaluate_population_programs_with_time(
         collect(ntuple(i -> os[i][2], n_individuals))
 
 
+end
+
+"""Reference strategy using the original decoded programs, one individual at a time."""
+struct InterpreterEvaluator <: PopulationEvaluator end
+
+"""A task's private nodes and input slots for the legacy interpreter."""
+struct InterpreterState
+    programs::PopulationPrograms
+    architecture::modelArchitecture
+    library::MetaLibrary
+end
+
+"""Copy once per worker so injection and reset never mutate the caller's nodes."""
+function _interpreter_state(programs, architecture, library)
+    private = deepcopy(programs)
+    reset_programs!(private)
+    return InterpreterState(private, architecture, library)
+end
+
+"""Inject a single sample without promoting heterogeneous inputs."""
+function _reference_sample!(state, sample, ::Nothing, column)
+    replace_shared_inputs!(state.programs, Any[sample...])
+    return evaluate_population_programs(state.programs, state.architecture, state.library)
+end
+
+"""Keep the reference interpreter's per-individual timings."""
+function _reference_sample!(state, sample, times, column)
+    replace_shared_inputs!(state.programs, Any[sample...])
+    outputs, elapsed = evaluate_population_programs_with_time(state.programs, state.architecture, state.library)
+    times[:, column] = elapsed
+    return outputs
 end

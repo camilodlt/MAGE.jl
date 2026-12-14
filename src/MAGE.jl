@@ -186,7 +186,8 @@ module MAGE
     include("programs/node_decode_table.jl")
     export NodeDecodeTable, node_decode_stats, clear!, library_decode_version, bump_library_decode_version!
     include("programs/free_decode.jl")
-    include("programs/evaluate.jl")
+    include("programs/evaluation/evaluation.jl")
+    include("programs/evaluation/interpreter.jl")
     include("programs/compile/compile_program.jl")
     include("programs/compile/population_sequential_program.jl")
     include("programs/evaluation/sequential.jl")
