@@ -21,6 +21,7 @@ the October 2026 updates; it is not a complete record of earlier development.
 
 ### Added
 
+- Reserve scalar SR function 2 for the input-free `ret_1` fallback. Previous indices from 2 onward shift up by one.
 - Add `goldman_mutation!` for `k` active node changes with cascading type repair, optional neutral mutations and reuse of cached active positions.
 - Prepare decoded populations once with `prepare_population` and use
   `evaluate_population!` or `evaluate_population_threaded!` for typed,

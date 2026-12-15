@@ -1,44 +1,93 @@
-"""Return the current decoded material, or nothing while a call has no matching method."""
-function _goldman_material(node, library, genome, shared_inputs, arch)
-    check_functionning_node(node, library, genome, shared_inputs, arch) || return nothing
-    return get_active_node_material(node, library, genome, shared_inputs, arch)
+"""Allocate scratch once per child so neutral picks can reuse the same buffers."""
+_goldman_scratch() = (types=Type[], before=Int[], current=Int[], saved=Int[], genes=CGPElement[])
+
+"""Write the most specific call's material into a reusable buffer, or return nothing for an invalid call."""
+function _goldman_material!(material, types, node, library, genome, arch)
+    genes = node.node_material.material::Vector{CGPElement}  # function followed by position/type pairs
+    last(genes).element_type == PARAMETER && error("No test for params in active material")
+    empty!(types)
+    for i in 2:2:length(genes)
+        pos = genes[i].value::Int
+        row = genome.genomes[genes[i + 1].value::Int]::SingleGenome
+        if pos <= row.starting_point
+            push!(types, arch.inputs_types[pos])  # input types come from the architecture
+        else
+            source = row.chromosome[pos - row.starting_point]
+            push!(types, arch.chromosomes_types[source.y_position])  # follow cross-chromosome connections
+        end
+    end
+    index = genes[1].value::Int
+    fn = library[index].fn
+    signature = Tuple{types...}  # dispatch sees all slots, including trailing arguments
+    hasmethod(fn, signature) || return nothing
+    arity = which(fn, signature).nargs - 2  # exclude the function and trailing varargs
+    empty!(material)
+    push!(material, index)
+    for i in 2:2:2*arity
+        pos = genes[i].value::Int
+        row = genes[i + 1].value::Int
+        push!(material, pos)
+        if pos > (genome.genomes[row]::SingleGenome).starting_point
+            push!(material, row)  # shared inputs omit the type in get_active_node_material
+        end
+    end
+    return material
 end
 
-"""Collect mutable genes of the most specific call, including type genes on shared inputs."""
-function _goldman_genes(node, genome, material)
-    positions = extract_connexions_from_node(node)
-    types = extract_connexions_types_from_node(node)
-    genes = CGPElement[node[1]]
+"""Collect mutable genes of the most specific call, omitting types ignored by shared inputs."""
+function _goldman_genes(node, genome, material, genes=CGPElement[])
+    elements = node.node_material.material::Vector{CGPElement}
+    empty!(genes)
+    push!(genes, elements[1])
     used = 1  # the function is always the first material value
-    for i in eachindex(positions)
+    for i in 2:2:length(elements)
         material !== nothing && used == length(material) && break  # without a method, allow all slots for repair
-        push!(genes, positions[i], types[i])
-        row = genome.genomes[types[i].value]
-        used += positions[i].value <= row.starting_point ? 1 : 2  # shared inputs omit the type in get_active_node_material
+        push!(genes, elements[i])
+        row = genome.genomes[elements[i + 1].value::Int]::SingleGenome
+        used += 1
+        if elements[i].value > row.starting_point
+            push!(genes, elements[i + 1])  # only chromosome connections read a type gene
+            used += 1
+        end
     end
     return filter!(g -> !g.is_freezed && g.lowest_bound < g.highest_bound, genes)
 end
 
 """Resample one current gene per step until the node works and its decoded material changes."""
-function _goldman_cascade!(node, library, genome, shared_inputs, arch)
-    before = _goldman_material(node, library, genome, shared_inputs, arch)
-    current = before
-    for step in 1:1000
-        genes = _goldman_genes(node, genome, current)  # dispatch can change after any draw
-        isempty(genes) && return (0, false)  # immutable active part
-        gene = rand(genes)
-        set_node_element_value!(gene, random_element_value(gene))  # equal draws also cost a step
-        current = _goldman_material(node, library, genome, shared_inputs, arch)
-        if current !== nothing && current != before
-            return (step, false)
+function _goldman_cascade!(node, library, genome, arch, scratch)
+    fn = node[1]::CGPElement
+    immutable = fn.is_freezed || fn.lowest_bound == fn.highest_bound
+    if immutable
+        empty!(scratch.saved)
+        for gene in node.node_material.material
+            push!(scratch.saved, gene.value)  # invalid calls can also change previously unread slots
         end
     end
-    fn = node[1]
-    if fn.is_freezed || fn.lowest_bound == fn.highest_bound
-        error("Cannot repair $(node.id) after 1000 steps with an immutable function gene")
+    before = _goldman_material!(scratch.before, scratch.types, node, library, genome, arch)
+    current = before
+    for step in 1:1000
+        genes = _goldman_genes(node, genome, current, scratch.genes)  # dispatch can change after any draw
+        isempty(genes) && return (0, false, true)  # immutable active part
+        gene = rand(genes)
+        value = random_element_value(gene)
+        while value == gene.value
+            value = random_element_value(gene)  # redraw the same gene without spending a step
+        end
+        set_node_element_value!(gene, value)
+        current = _goldman_material!(scratch.current, scratch.types, node, library, genome, arch)
+        if current !== nothing && current != before
+            return (step, false, false)
+        end
+    end
+    if immutable
+        for (gene, value) in zip(node.node_material.material, scratch.saved)
+            gene.value = value  # restore in place to preserve gene identity
+        end
+        @warn "Restored $(node.id) after 1000 steps because its function is immutable"
+        return (1000, false, true)  # count the work but skip the restored pick
     end
     set_node_element_value!(fn, 2)  # MAGE reserves function 2 for an input-free fallback
-    return (1000, true)
+    return (1000, true, false)
 end
 
 """Group active columns by chromosome so each represented chromosome has equal probability."""
@@ -68,6 +117,7 @@ function goldman_mutation!(
     end
     target = min(k, length(entry.positions))  # clamp once against the parent
     active = neutral = skipped = fallbacks = steps = 0
+    scratch = _goldman_scratch()
     picks = 0
     while active < target
         if !mutate_inactive
@@ -91,12 +141,12 @@ function goldman_mutation!(
                 skipped += 1
                 continue
             end
-            count, fallback = _goldman_cascade!(node, meta_library[row], child, shared_inputs, arch)
-            if count == 0
+            count, fallback, skip = _goldman_cascade!(node, meta_library[row], child, arch, scratch)
+            steps += count
+            if skip
                 skipped += 1
                 continue
             end
-            steps += count
             fallbacks += fallback
             if (row, col) in entry.positions
                 active += 1

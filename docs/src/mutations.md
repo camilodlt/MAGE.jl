@@ -81,17 +81,18 @@ to sample only chromosomes with active nodes and only their active nodes.
 
 Each step resamples one mutable gene from the function and the position
 and type genes of inputs read by the most specific matching method.
-A shared input's type gene can be drawn but cannot by itself change the
-decoded material. When no method matches, all input slots are candidates
+Redraws continue until the chosen gene changes. Shared inputs never offer
+a type gene. When no method matches, all input slots are candidates
 for repair. Changes to slots that later become unused stay in the genome.
 The cascade stops once the call is valid and its active material differs.
 After 1,000 unsuccessful steps MAGE sets the function to index 2. Libraries
 should provide a universally valid fallback there. An immutable function
-gene that prevents fallback raises an error.
+gene prevents fallback. In that case MAGE restores the entire node, warns
+once for that cascade and skips the pick.
 
 The returned named tuple counts `active` and `neutral` mutations, `skipped`
-picks (constants or fully immutable active parts), `fallbacks` and total
-`steps`, including resampled values that stayed the same. Fallbacks also
+picks (constants, immutable active parts or restored nodes), `fallbacks`
+and total `steps`, including steps in restored cascades. Fallbacks also
 count as active or neutral. Output nodes are excluded. Failing to reach
 the target in 100,000 picks raises an error.
 

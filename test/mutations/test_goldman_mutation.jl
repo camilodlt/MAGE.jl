@@ -113,8 +113,8 @@ end
     for _ in 1:300
         child = MAGE.pool_copy_genome(genome)
         after = child[2][3]
-        steps, fallback = MAGE._goldman_cascade!(after, ml[2], child, shared, arch)
-        @test !fallback
+        steps, fallback, skip = MAGE._goldman_cascade!(after, ml[2], child, arch, MAGE._goldman_scratch())
+        @test !fallback && !skip
         if steps == 1
             @test MAGE.node_to_vector(after)[4:5] == before[4:5]  # unary call never draws slot two
         elseif after[1].value == 2 && MAGE.node_to_vector(after)[2:5] != before[2:5]
@@ -170,7 +170,7 @@ end
     for gene in (root[1], root[2], root[4], root[5])
         MAGE.set_node_freeze_state(gene)  # force a type change on the first input
     end
-    @test MAGE._goldman_cascade!(root, ml[2], genome, shared, arch)[2] == false
+    @test MAGE._goldman_cascade!(root, ml[2], genome, arch, MAGE._goldman_scratch()) == (1, false, false)
     @test root[3].value == 2
 end
 
@@ -233,6 +233,16 @@ end
     @test root[1].value == 2 && goldman_valid(genome, arch, ml, shared)
 end
 
+@testset "Scalar SR output and fallback conventions" begin
+    (; genome, arch, ml, shared) = goldman_sr(1)
+    @test ml[1][1].name == :identity_float
+    @test ml[1][2].name == :ret_1
+    @test ml[1][2].fn() === 1.0
+    node = genome[1][1]
+    node[1].value = 2
+    @test get_active_node_material(node, ml[1], genome, shared, arch) == [2]  # no connections read
+end
+
 @testset "9. Reproducible warm, missing and stale cache paths" begin
     Random.seed!(17)
     (; genome, arch, ml, shared) = goldman_sr(100)
@@ -254,7 +264,55 @@ end
     @test active_cache_matches(entry, genome) && entry.positions == positions
 end
 
-@testset "10. Parallel variation with one read-only parent" begin
+@testset "10. Redraws and shared input types" begin
+    Random.seed!(42)
+    (; genome, arch, ml, shared) = cache_fixture(typed=true, n=2)
+    node = genome[2][1]
+    node[1].highest_bound = 2  # toggle between integer identity and the input-free constant
+    MAGE.set_node_freeze_state(node[2])
+    material = get_active_node_material(node, ml[2], genome, shared, arch)
+    @test MAGE._goldman_genes(node, genome, material) == [node[1]]
+    @test node[3] ∉ MAGE._goldman_genes(node, genome, nothing)  # repair also ignores shared input types
+    scratch = MAGE._goldman_scratch()
+    for _ in 1:100
+        before = MAGE.node_to_vector(node)
+        @test MAGE._goldman_cascade!(node, ml[2], genome, arch, scratch) == (1, false, false)
+        @test findall(MAGE.node_to_vector(node) .!= before) == [1]
+    end
+end
+
+@testset "11. Failed repair restores frozen and single-valued functions" begin
+    for frozen in (true, false)
+        Random.seed!(17)
+        (; genome, arch, ml, shared) = cache_fixture(typed=true, n=2)
+        for output in genome.output_nodes
+            output[2].value = 3  # keep one mutable Float64 root alongside the trapped integer root
+        end
+        MAGE.set_node_freeze_state(genome[1][1][2])  # the other root always succeeds in one function change
+        node = genome[2][1]
+        if frozen
+            MAGE.set_node_freeze_state(node[1])
+        else
+            node[1].highest_bound = node[1].lowest_bound
+        end
+        before = MAGE.node_to_vector(node)  # only input 2 is valid, so repair can only recover the starting call
+        logger = Test.TestLogger(min_level=Logging.Warn)
+        skipped = 0
+        for _ in 1:10
+            child = MAGE.pool_copy_genome(genome)
+            stats = with_logger(logger) do
+                goldman_mutation!(child, 1, arch, ml, shared; mutate_inactive=false)
+            end
+            @test stats == (active=1, neutral=0, skipped=stats.skipped, fallbacks=0, steps=1000*stats.skipped+1)
+            @test MAGE.node_to_vector(child[2][1]) == before  # includes the unread second slot
+            skipped += stats.skipped
+        end
+        @test length(logger.logs) == skipped > 0
+        @test all(log -> log.level == Logging.Warn && occursin(node.id, log.message), logger.logs)
+    end
+end
+
+@testset "12. Parallel variation with one read-only parent" begin
     Random.seed!(22)
     (; genome, arch, ml, shared) = cache_fixture(typed=true, n=12)
     entry = goldman_entry(genome, arch, ml, shared)
