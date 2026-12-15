@@ -234,6 +234,8 @@ module MAGE
     export free_mutate!
     include("mutations/numbered_mutation.jl")
     export numbered_mutation!
+    include("mutations/active_count_mutation.jl")
+    export active_node_mask, active_count_mutation!
     include("mutations/decreasing_mutation.jl")
     include("mutations/active_node_cache.jl")
     export ActiveNodeCache, ActiveNodeCacheEntry, capture_active_nodes!, copy_active_nodes!,
