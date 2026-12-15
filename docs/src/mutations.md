@@ -4,11 +4,10 @@ CurrentModule = MAGE
 
 # Mutations
 
-Mutation in MAGE never has to repair anything after the fact. Every
-[`CGPElement`](@ref) carries the range it may take, so redrawing an allele
-inside its bounds yields a genome that is still legal — the feed-forward
-property and the chromosome bounds hold by construction. What the operators
-differ on is *how much* to redraw and *where*.
+Each [`CGPElement`](@ref) carries bounds that keep connections feed-forward.
+A draw within those bounds can still change which method matches a node's
+inputs. The operators differ in which genes they redraw and how they
+handle incompatible calls.
 
 ```@contents
 Pages = ["mutations.md"]
@@ -22,6 +21,7 @@ Depth = 2
 | [`standard_mutate!`](@ref) | [`default_mutation_callback`](@ref) | each allele independently, with probability `mutation_rate` |
 | [`numbered_mutation!`](@ref) | [`default_numbered_mutation_callback`](@ref) | a fixed number of *active* nodes |
 | [`new_material_mutation!`](@ref) | [`default_numbered_new_material_mutation_callback`](@ref) | same, but retried until the program really differs |
+| [`goldman_mutation!`](@ref) | direct call | up to `k` active mutations with cascading repair and optional neutral changes |
 | [`free_mutate!`](@ref) | [`default_free_mutation_callback`](@ref) | as standard, without maintaining type-correctness |
 
 The usual default is `new_material_mutation!`. A CGP mutation is often silent —
@@ -55,43 +55,48 @@ Modules = [MAGE]
 Pages = ["mutations/numbered_mutation.jl"]
 ```
 
-## Active-count mutation
+## Goldman mutation
 
-Goldman and Punch's single active mutation (2013) is the case `k = 1`.
-Compute the mask once per parent and reuse it for independent copies.
-A single chromosome returns a `BitVector`. With several chromosomes the
-result is a `Vector{BitVector}`, where `mask[y][i]` marks node `i` of row `y`.
-The traversal follows every output across rows without decoding a program.
-Shared inputs and constant nodes end a path.
+Goldman and Punch's single active mutation (2013) stops at the first active
+change. Pass `k` to request more changes, up to the parent's active node
+count. The same node can be picked again, even if the graph shrinks.
 
 ```julia
-mask = active_node_mask(parent, arch, ml)
-for child in children
-    active, neutral = active_count_mutation!(child, mask, k, arch, ml, shared_inputs)
-end
+parent_entry = capture_active_nodes!(ActiveNodeCacheEntry(), parent, programs)
+child = MAGE.pool_copy_genome(parent)
+entry = copy_active_nodes!(ActiveNodeCacheEntry(), parent_entry)
+stats = goldman_mutation!(child, k, arch, ml, shared_inputs; active_positions=entry)
 ```
 
-Each draw selects one node uniformly across all chromosomes, so longer
-chromosomes receive proportionally more draws. It then selects uniformly
-among the function gene and the connections the current function reads.
-MAGE resolves the method using the node's library and the ordered types
-of all its inputs. Type genes and output nodes stay fixed.
+Use the parent's evaluation decode for `programs`. Give each child its own
+genome and entry. Omit `active_positions` to decode on demand. An invalid
+entry or a layout mismatch also triggers a decode. Invalidate the entry
+after any unrelated edit. With a warm entry, `k = 1` requires no decode.
+For larger targets MAGE refreshes positions between active changes and
+leaves the entry invalid after the final change.
 
-The operator changes exactly `k` distinct parent-active alleles, clamped
-to the total number of parent-active nodes. Changes to other nodes stay
-in the child and count as neutral. Frozen genes, single-valued genes,
-repeated hits on counted alleles and incompatible proposals contribute to
-neither count. The operator throws if 100,000 draws fail to reach the target.
+Each pick draws a chromosome uniformly, then a node uniformly in that
+chromosome. Inactive changes count as neutral. Set `mutate_inactive=false`
+to sample only chromosomes with active nodes and only their active nodes.
 
-Each task caches arities by library, row, function wrapper and input types.
-MAGE library edits invalidate the cache. After direct method or library
-edits, call `bump_library_decode_version!()` before resuming mutation.
+Each step resamples one mutable gene from the function and the position
+and type genes of inputs read by the most specific matching method.
+A shared input's type gene can be drawn but cannot by itself change the
+decoded material. When no method matches, all input slots are candidates
+for repair. Changes to slots that later become unused stay in the genome.
+The cascade stops once the call is valid and its active material differs.
+After 1,000 unsuccessful steps MAGE sets the function to index 2. Libraries
+should provide a universally valid fallback there. An immutable function
+gene that prevents fallback raises an error.
 
-For one copy, omit the mask to compute it before mutation.
+The returned named tuple counts `active` and `neutral` mutations, `skipped`
+picks (constants or fully immutable active parts), `fallbacks` and total
+`steps`, including resampled values that stayed the same. Fallbacks also
+count as active or neutral. Output nodes are excluded. Failing to reach
+the target in 100,000 picks raises an error.
 
 ```@docs
-active_node_mask
-active_count_mutation!
+goldman_mutation!
 ```
 
 ## New-material mutation
