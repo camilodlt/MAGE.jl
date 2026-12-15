@@ -58,8 +58,11 @@ Pages = ["mutations/numbered_mutation.jl"]
 ## Active-count mutation
 
 Goldman and Punch's single active mutation (2013) is the case `k = 1`.
-For a single chromosome with uniform input and chromosome types, compute
-the mask once per parent and reuse it for independent copies.
+Compute the mask once per parent and reuse it for independent copies.
+A single chromosome returns a `BitVector`. With several chromosomes the
+result is a `Vector{BitVector}`, where `mask[y][i]` marks node `i` of row `y`.
+The traversal follows every output across rows without decoding a program.
+Shared inputs and constant nodes end a path.
 
 ```julia
 mask = active_node_mask(parent, arch, ml)
@@ -68,14 +71,22 @@ for child in children
 end
 ```
 
-Each draw selects a chromosome node uniformly, then selects its function or
-one of the connections its current function reads, also uniformly. Changes to
-parent-inactive nodes stay in the child and count as neutral. Output nodes
-stay fixed. The mask follows connections backwards without decoding.
+Each draw selects one node uniformly across all chromosomes, so longer
+chromosomes receive proportionally more draws. It then selects uniformly
+among the function gene and the connections the current function reads.
+MAGE resolves the method using the node's library and the ordered types
+of all its inputs. Type genes and output nodes stay fixed.
 
-The operator changes `min(k, count(mask))` distinct parent-active alleles.
-It skips frozen or single-valued genes and repeat hits on counted alleles.
-It raises an error if 100,000 node draws fail to reach the target.
+The operator changes exactly `k` distinct parent-active alleles, clamped
+to the total number of parent-active nodes. Changes to other nodes stay
+in the child and count as neutral. Frozen genes, single-valued genes,
+repeated hits on counted alleles and incompatible proposals contribute to
+neither count. The operator throws if 100,000 draws fail to reach the target.
+
+Each task caches arities by library, row, function wrapper and input types.
+MAGE library edits invalidate the cache. After direct method or library
+edits, call `bump_library_decode_version!()` before resuming mutation.
+
 For one copy, omit the mask to compute it before mutation.
 
 ```@docs

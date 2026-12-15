@@ -90,3 +90,122 @@ end
     end
     @test_throws ErrorException active_count_mutation!(parent, mask, 1, arch, ml, shared)
 end
+
+include("../programs/fixtures/decode_helpers.jl")  # reuse the mixed Float64/Int decoder fixture
+
+"""Compare every chromosome with decoded operations and check all changed alleles."""
+function test_typed_active_counts()
+    (; arch, ml, shared) = cache_fixture(typed=true, n=12)
+    for trial in 1:2500
+        _, parent = make_evolvable_utgenome(arch, ml, nodeConfig(12, 1, 2, 2))
+        initialize_genome!(parent)
+        correct_all_nodes!(parent, arch, ml, shared)  # random typed calls must be valid before mutation
+        for (out, x) in zip(parent.output_nodes, (14, 14, 13))
+            out[2].value = x  # three distinct roots across the two chromosomes
+        end
+        cross = parent[2][12]
+        cross[1].value = 3  # number_sum accepts Float64 and Int in the integer library
+        cross[2].value = 12  # the tenth Float64 node is reachable across chromosomes
+        cross[3].value = 1
+        MAGE.set_node_freeze_state(cross[2])
+        cross[4].lowest_bound = cross[4].highest_bound = cross[4].value  # immutable even though unfrozen
+
+        programs = MAGE.decode_with_output_nodes(parent, ml, arch, shared)
+        active = MAGE.get_active_nodes(programs)
+        expected = [falses(12), falses(12)]
+        for node in active
+            expected[node.y_position][node.x_real_position] = true
+        end
+        mask = active_node_mask(parent, arch, ml)
+        @test mask == expected
+        @test mask[1][10]
+        child = MAGE.pool_copy_genome(parent)
+        k = mod1(trial, 3)
+        n, _ = active_count_mutation!(child, mask, k, arch, ml, shared)
+        @test n == k
+        @test active_count_program(child, arch, ml, shared) != active_count_program(parent, arch, ml, shared)
+        @test MAGE.node_to_vector.(child.output_nodes) == MAGE.node_to_vector.(parent.output_nodes)
+        differences = 0
+        for row in 1:2, i in 1:12
+            node = parent[row][i]
+            for j in 1:length(node)
+                gene = node[j]
+                gene.value == child[row][i][j].value && continue
+                @test !gene.is_freezed && gene.lowest_bound < gene.highest_bound
+                @test j == 1 || iseven(j)  # type genes never participate
+                differences += expected[row][i]
+            end
+        end
+        @test differences == k
+    end
+end
+
+@testset "Typed active-count mutation" begin
+    Random.seed!(918)
+    with_logger(NullLogger()) do  # initialization logs every frozen output
+        test_typed_active_counts()
+    end
+end
+
+@testset "Unequal row lengths and discarded draws" begin
+    (; arch, ml, shared, genome) = cache_fixture(typed=true, n=3)
+    resize!(genome[1].chromosome, 1)  # one Float64 node and three integer nodes
+    for output in genome.output_nodes
+        output[2].value = output.y_position == 1 ? 3 : 5
+    end
+    for (row, chromosome) in enumerate(genome.genomes), (i, node) in enumerate(chromosome.chromosome)
+        node[1].value = 1  # identity makes every node reachable through its own row
+        node[1].highest_bound = 2  # both libraries offer a zero-argument constant as the other choice
+        node[2].value = i == 1 ? row : i + 1
+        node[3].value = row
+        node[5].value = row  # dormant slots must also point into an existing chromosome
+        MAGE.set_node_freeze_state(node[2])
+    end
+    mask = active_node_mask(genome, arch, ml)
+    @test mask == [trues(1), trues(3)]
+    first_row = 0
+    for _ in 1:4000
+        child = MAGE.pool_copy_genome(genome)
+        @test active_count_mutation!(child, mask, 1, arch, ml, shared) == (1, 0)
+        first_row += child[1][1][1].value == 2
+    end
+    @test 850 < first_row < 1150  # one in four nodes, with equal rejection probability on both rows
+
+    genome.output_nodes[2][2].value = 2  # leave all integer nodes dormant
+    for node in genome[2]
+        node[1].highest_bound = 1  # single-valued function and frozen connection cannot count as drift
+    end
+    for _ in 1:100
+        child = MAGE.pool_copy_genome(genome)
+        @test active_count_mutation!(child, 3, arch, ml, shared) == (1, 0)
+        @test child[1][1][1].value == 2
+    end
+end
+
+"""Read only the first slot when dispatch selects a floating-point source."""
+active_count_dispatch(x::Float64, rest...) = x
+"""Read two slots when the same function receives an integer first."""
+active_count_dispatch(x::Int, y::Float64, rest...) = x + y
+
+@testset "Arity follows input types and library edits" begin
+    arch = modelArchitecture([Float64, Int], [1, 1], [Float64], [Float64], [1])
+    bundle = MAGE.FunctionBundle(() -> 0.0)
+    MAGE.append_method!(bundle, active_count_dispatch)
+    ml = MetaLibrary([Library([bundle])])
+    shared, genome = make_evolvable_utgenome(arch, ml, nodeConfig(2, 1, 5, 2))
+    initialize_genome!(genome)
+    genome.output_nodes[1][2].value = 4
+    genome[1][1][2].value = 1
+    genome[1][2][4].value = 3  # only the binary method reads the first genome node
+    for input in (1, 2, 1, 2)
+        genome[1][2][2].value = input
+        mask = active_node_mask(genome, arch, ml)
+        @test mask isa BitVector
+        @test mask == [input == 2, true]
+        @test count(mask) == length(MAGE.get_active_nodes(MAGE.decode_with_output_nodes(genome, ml, arch, shared)))
+    end
+    ml[1].library[1] = bundle_float_basic[2]  # a zero-argument output now reads no genome nodes
+    MAGE.bump_library_decode_version!()
+    @test !any(active_node_mask(genome, arch, ml))
+    @test active_count_mutation!(genome, 1, arch, ml, shared) == (0, 0)
+end
