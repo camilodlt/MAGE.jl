@@ -36,9 +36,7 @@ function identity_float(from::Float64, args...)
     return identity(from)
 end
 
-"""
-    ret_1(args...)
-"""
+"""Return 1.0 without reading any inputs, including during scalar SR fallback."""
 function ret_1(args...)
     return 1.0
 end

@@ -809,12 +809,12 @@ end
 Functions picked for scalar symbolic regression, as (source bundle, function name).
 
 Each one is defined once in its own bundle; `get_scalar_sr_bundles` copies exactly these
-wrappers into a single new bundle, so this list is the whole SR function set. Constants
-are not functions here: pass them as program inputs.
+wrappers into a single new bundle. Pass additional constants as program inputs.
 """
 const SCALAR_SR_FUNCTIONS = [
-    # First by MAGE convention: output nodes use the library's first function (make_genome.jl).
+    # Output nodes use identity at index 1. Cascade repair needs an input-free fallback at index 2.
     (:bundle_float_basic, :identity_float),
+    (:bundle_float_basic, :ret_1),
     (:bundle_number_arithmetic, :number_sum),
     (:bundle_number_arithmetic, :number_minus),
     (:bundle_number_arithmetic, :number_mult),
