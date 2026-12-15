@@ -114,6 +114,24 @@ reset_genome!
 replace_shared_inputs!
 ```
 
+### Copying
+
+A generation copies every selected genome. Julia's generic `deepcopy` is slow on
+large genomes, so MAGE rebuilds them field by field ([`fast_copy_genome`](@ref)),
+and can write into genomes that already exist ([`copy_into!`](@ref)) so that a
+generation allocates nothing. `check_genome_copy` and `check_pool_copy` verify these
+copies against the generic `deepcopy`; they are slow and meant for tests.
+
+```@docs
+fast_copy_genome
+enable_fast_genome_copy!
+pool_copy_genome
+copy_into!
+reset_pool_runtime!
+check_genome_copy
+check_pool_copy
+```
+
 ## The usual construction sequence
 
 ```julia

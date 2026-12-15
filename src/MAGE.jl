@@ -172,6 +172,11 @@ module MAGE
     export initialize_genome!
     export reset_genome!
 
+    include("genome/copy_genome.jl")
+    export fast_copy_genome, enable_fast_genome_copy!
+    export pool_copy_genome, copy_into!, reset_pool_runtime!
+    export check_genome_copy, check_pool_copy
+
     # POPULATION
     include("population/population.jl")
     export Population

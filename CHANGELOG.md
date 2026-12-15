@@ -30,7 +30,9 @@ the October 2026 updates; it is not a complete record of earlier development.
   store local positions, so rebuild serialized graphs from older revisions.
 - Benchmark preparation and prediction separately with
   `validation/evaluators_benchmark.jl`.
-
+- Fast genome copies: `fast_copy_genome`, in-place `copy_into!` into pooled genomes,
+  and `check_genome_copy` / `check_pool_copy` to verify them. Opt in to a faster
+  `deepcopy` of genomes with `enable_fast_genome_copy!`; it is off by default.
 - Add size-typed `SkiVector{S}` region properties with owned `SkiRegions{S}`
   geometry, per-element ids, and evaluator-pooled output buffers. Derived
   vectors share geometry during an evaluation. Replace property-specific
