@@ -21,6 +21,7 @@ the October 2026 updates; it is not a complete record of earlier development.
 
 ### Added
 
+- Add `active_count_mutation!` and reusable `active_node_mask` for single active mutation and its generalisation to `k` active changes.
 - Prepare decoded populations once with `prepare_population` and use
   `evaluate_population!` or `evaluate_population_threaded!` for typed,
   symbolic regression, generic graph and reference interpreter runs.

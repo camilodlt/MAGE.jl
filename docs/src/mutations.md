@@ -55,6 +55,34 @@ Modules = [MAGE]
 Pages = ["mutations/numbered_mutation.jl"]
 ```
 
+## Active-count mutation
+
+Goldman and Punch's single active mutation (2013) is the case `k = 1`.
+For a single chromosome with uniform input and chromosome types, compute
+the mask once per parent and reuse it for independent copies.
+
+```julia
+mask = active_node_mask(parent, arch, ml)
+for child in children
+    active, neutral = active_count_mutation!(child, mask, k, arch, ml, shared_inputs)
+end
+```
+
+Each draw selects a chromosome node uniformly, then selects its function or
+one of the connections its current function reads, also uniformly. Changes to
+parent-inactive nodes stay in the child and count as neutral. Output nodes
+stay fixed. The mask follows connections backwards without decoding.
+
+The operator changes `min(k, count(mask))` distinct parent-active alleles.
+It skips frozen or single-valued genes and repeat hits on counted alleles.
+It raises an error if 100,000 node draws fail to reach the target.
+For one copy, omit the mask to compute it before mutation.
+
+```@docs
+active_node_mask
+active_count_mutation!
+```
+
 ## New-material mutation
 
 The numbered operator, retried per node until the node's decoded material
