@@ -57,7 +57,7 @@ end
         r = RunConfGA(2, 1, 1, 0.1, 0.2, 1) # total pop : 3. Tournament of 1 out of 2 possible elites
         fitness = [1.0, 2.3]
         args = GA_POP_ARGS(pop, gen, r, model_arch, nc, ml, fitness, [1, 2])
-        new_pop = @unwrap_or ga_population_callback(args) nothing
+        new_pop = ga_population_callback(args)
         hs = general_hasher_sha.(new_pop)
         length(new_pop) == 3 && (hs[3] == hs[1] || hs[3] == hs[2]) && hs[1] != hs[2]
     end
@@ -67,7 +67,7 @@ end
         r = RunConfGA(2, 1, 2, 0.1, 0.2, 1)
         fitness = [1.0, 2.3]
         args = GA_POP_ARGS(pop, gen, r, model_arch, nc, ml, fitness, [1, 2])
-        new_pop = @unwrap_or ga_population_callback(args) nothing
+        new_pop = ga_population_callback(args)
         hs = general_hasher_sha.(new_pop)
         length(new_pop) == 3 && hs[3] == hs[1] && hs[1] != hs[2]
     end
@@ -75,7 +75,7 @@ end
         r = RunConfGA(2, 1, 2, 0.1, 0.2, 1)
         fitness = [1.0, 0.3]
         args = GA_POP_ARGS(pop, gen, r, model_arch, nc, ml, fitness, [1, 2])
-        new_pop = @unwrap_or ga_population_callback(args) nothing
+        new_pop = ga_population_callback(args)
         hs = general_hasher_sha.(new_pop)
         length(new_pop) == 3 && hs[3] == hs[2] && hs[1] != hs[2]
     end
@@ -86,7 +86,7 @@ end
         _first = []
         _second = []
         for i = 1:2000
-            new_pop = @unwrap_or ga_population_callback(args) nothing
+            new_pop = ga_population_callback(args)
             hs = general_hasher_sha.(new_pop)
             hs[3] == hs[1] ? push!(_first, true) : push!(_second, true)
 
@@ -108,7 +108,8 @@ end
     args = GA_MUTATION_ARGS(pop, gen, r, model_arch, nc, ml, shared_inputs)
     # Mutation 
     @test begin
-        new_pop = @unwrap_or ga_numbered_new_material_mutation_callback(args) return false
+        new_pop = ga_numbered_new_material_mutation_callback(args)
+        new_pop === nothing && return false
         hs = general_hasher_sha.(new_pop)
         hs[1] == hs_init[1] && hs[2] != hs_init[1] && hs[2] != hs_init[2]
     end
@@ -128,7 +129,8 @@ end
     @test begin
         r = RunConfGA(1, 1, 1, 1.1, 0.0, 1) # Prob of mutation is 0
         args = GA_MUTATION_ARGS(pop, gen, r, model_arch, nc, ml, shared_inputs)
-        new_pop = @unwrap_or ga_output_mutation_callback(args) return false
+        new_pop = ga_output_mutation_callback(args)
+        new_pop === nothing && return false
         hs = general_hasher_sha.(new_pop)
         hs[1] == hs_init[1] && hs[2] == hs_init[2]
     end
@@ -141,7 +143,8 @@ end
         eq_state = []
         diff_state = []
         for i = 1:200
-            new_pop = @unwrap_or ga_output_mutation_callback(args) return false
+            new_pop = ga_output_mutation_callback(args)
+        new_pop === nothing && return false
             hs = general_hasher_sha.(new_pop)
             push!(eq_state, hs[1] == hs_init[1])
             push!(diff_state, hs[2] != hs_init[2])
@@ -179,7 +182,8 @@ end
             ml,
             MAGE.PopulationPrograms(MAGE.IndividualPrograms[]),
         )
-        indices_best = @unwrap_or ga_elite_selection_callback(args) return false
+        indices_best = ga_elite_selection_callback(args)
+        indices_best === nothing && return false
         length(indices_best) == 2 && 3 in indices_best && 2 in indices_best
     end
 
@@ -196,7 +200,8 @@ end
             ml,
             MAGE.PopulationPrograms(MAGE.IndividualPrograms[]),
         )
-        indices_best = @unwrap_or ga_elite_selection_callback(args) return false
+        indices_best = ga_elite_selection_callback(args)
+        indices_best === nothing && return false
         length(indices_best) == 2 && 3 in indices_best && 1 in indices_best
     end
 
@@ -213,7 +218,8 @@ end
             ml,
             MAGE.PopulationPrograms(MAGE.IndividualPrograms[]),
         )
-        indices_best = @unwrap_or ga_elite_selection_callback(args) return false
+        indices_best = ga_elite_selection_callback(args)
+        indices_best === nothing && return false
         length(indices_best) == 1 && 3 in indices_best
     end
 
@@ -230,7 +236,8 @@ end
             ml,
             MAGE.PopulationPrograms(MAGE.IndividualPrograms[]),
         )
-        indices_best = @unwrap_or ga_elite_selection_callback(args) return false
+        indices_best = ga_elite_selection_callback(args)
+        indices_best === nothing && return false
         length(indices_best) == 1 && indices_best == [1]
     end
 end

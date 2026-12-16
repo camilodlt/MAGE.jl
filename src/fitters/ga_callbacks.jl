@@ -61,7 +61,7 @@ function tournament_selection(
         tournament_size::Int,
         fitnesses::Vector{Float64};
         return_idx = false,
-    )::Union{Option{UTGenome}, Tuple{Option{UTGenome}, Option{Int}}}
+    )::Union{UTGenome, Tuple{UTGenome, Int}}
     # Sample the elite
     indices = 1:length(population) # to sort both vectors (fitnesses and pop)
     subset = sample(indices, tournament_size, replace = false) # sample a portion of the elite population
@@ -70,23 +70,22 @@ function tournament_selection(
     f_subset = fitnesses[subset] # the fitnesses of the subset
     index_best = subset[argmin(f_subset)] # which individual it represent
     return if return_idx
-        some(population[index_best]), some(index_best)
+        population[index_best], index_best
     else
-        some(population[index_best])
+        population[index_best]
     end
 end
 
 
 """
-    ga_population_callback(pop_args::GA_POP_ARGS) -> Option{Population}
+    ga_population_callback(pop_args::GA_POP_ARGS) -> Population
 
 Build the next generation: keep the `n_elite` elites, then fill `n_new` slots by
 tournament selection of size `tournament_size` among them.
 
-The returned population has `n_elite + n_new` individuals, elites first. Wrapped
-in an `Option`; unwrap with `@unwrap_or`.
+The returned population has `n_elite + n_new` individuals, elites first.
 """
-function ga_population_callback(pop_args::GA_POP_ARGS)::Option{Population}
+function ga_population_callback(pop_args::GA_POP_ARGS)::Population
     Config = pop_args.run_config
     Pop = pop_args.population
     n_elite = Config.n_elite
@@ -104,13 +103,10 @@ function ga_population_callback(pop_args::GA_POP_ARGS)::Option{Population}
     # Tournament
     for ith_new in 1:Config.n_new
         new_index = n_elite + ith_new
-        winner =
-            @unwrap_or tournament_selection(Pop, Config.tournament_size, pop_args.fitnesses) throw(
-            "Tournament could not take place with config : $(Config) and fitnesses : $pop_args.fitnesses",
-        )
+        winner = tournament_selection(Pop, Config.tournament_size, pop_args.fitnesses)
         inds[new_index] = deepcopy(winner)
     end
-    return some(Population(inds))
+    return Population(inds)
 end
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~#
@@ -220,17 +216,17 @@ struct GA_MUTATION_ARGS <: Abstract_GA_MUTATION_ARGS
 end
 
 """
-    ga_numbered_new_material_mutation_callback(args::Abstract_GA_MUTATION_ARGS) -> Option{Population}
+    ga_numbered_new_material_mutation_callback(args::Abstract_GA_MUTATION_ARGS) -> Union{Population, Nothing}
 
 Apply [`new_material_mutation!`](@ref) to every non-elite individual, leaving the
 first `n_elite` untouched.
 """
 function ga_numbered_new_material_mutation_callback(
         args::Abstract_GA_MUTATION_ARGS,
-    )::Option{Population}
+    )::Union{Population, Nothing}
     Config = args.run_config
     fs = fieldnames(typeof(Config))
-    :n_elite in fs ? n_elite = Config.n_elite : (return none)
+    :n_elite in fs ? n_elite = Config.n_elite : (return nothing)
     Pop = args.population
     Pop_subset = @view Pop.pop[(n_elite + 1):end] # only mutate the rest of the population, not the elite, truncated, part.
     for individual in Pop_subset
@@ -242,14 +238,14 @@ function ga_numbered_new_material_mutation_callback(
             args.shared_inputs,
         )
     end
-    return some(Pop)
+    return Pop
 end
 
 # FOR GA
-function (rm::racing_mutation)(args::Abstract_GA_MUTATION_ARGS)::Option{Population}
+function (rm::racing_mutation)(args::Abstract_GA_MUTATION_ARGS)::Union{Population, Nothing}
     Config = args.run_config
     fs = fieldnames(typeof(Config))
-    :n_elite in fs ? n_elite = Config.n_elite : none
+    :n_elite in fs ? n_elite = Config.n_elite : (return nothing)
     Pop = args.population
     Pop_subset = @view Pop.pop[(n_elite + 1):end] # only mutate the rest of the population, not the elite, truncated, part.
     for (i, individual) in enumerate(Pop_subset)
@@ -263,7 +259,7 @@ function (rm::racing_mutation)(args::Abstract_GA_MUTATION_ARGS)::Option{Populati
             rm,
         )
     end
-    return some(Pop)
+    return Pop
 end
 
 
@@ -345,27 +341,27 @@ end
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~#
 
 """
-    ga_output_mutation_callback(args::Abstract_GA_MUTATION_ARGS) -> Option{Population}
+    ga_output_mutation_callback(args::Abstract_GA_MUTATION_ARGS) -> Union{Population, Nothing}
 
 Mutate the output nodes of the non-elite individuals, each with probability
 `run_config.output_mutation_rate`.
 """
-function ga_output_mutation_callback(args::Abstract_GA_MUTATION_ARGS)::Option{Population}
+function ga_output_mutation_callback(args::Abstract_GA_MUTATION_ARGS)::Union{Population, Nothing}
     Config = args.run_config
     fs = fieldnames(typeof(Config))
-    :n_elite in fs ? n_elite = Config.n_elite : return none
+    :n_elite in fs ? n_elite = Config.n_elite : return nothing
     Pop = args.population
     Pop_subset = @view Pop.pop[(n_elite + 1):end] # only mutate the rest of the population, not the elite, truncated, part.
     for individual in Pop_subset
         for output_node in individual.output_nodes
             :output_mutation_rate in fieldnames(typeof(Config)) ?
-                μ = Config.output_mutation_rate : return none
+                μ = Config.output_mutation_rate : return nothing
             if rand() < μ
                 mutate_one_element_from_node!(output_node)
             end
         end
     end
-    return some(Pop)
+    return Pop
 end
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~#
@@ -446,7 +442,7 @@ struct GA_SELECTION_ARGS <: Abstract_GA_SELECTION_ARGS
 end
 
 """
-    ga_elite_selection_callback(args::Abstract_GA_SELECTION_ARGS) -> Option{Vector{Int}}
+    ga_elite_selection_callback(args::Abstract_GA_SELECTION_ARGS) -> Union{Vector{Int}, Nothing}
 
 Return the indices of the `n_elite` best individuals, best first.
 
@@ -457,9 +453,9 @@ search keeps drifting instead of stalling.
 Multi-objective (Pareto) selection is not implemented here; see the NSGA-II
 fitter for that.
 """
-function ga_elite_selection_callback(args::Abstract_GA_SELECTION_ARGS)::Option{Vector{Int}}
-    :ind_performances in fieldnames(typeof(args)) ? F = args.ind_performances : return none
-    :run_config in fieldnames(typeof(args)) ? R = args.run_config : return none
+function ga_elite_selection_callback(args::Abstract_GA_SELECTION_ARGS)::Union{Vector{Int}, Nothing}
+    :ind_performances in fieldnames(typeof(args)) ? F = args.ind_performances : return nothing
+    :run_config in fieldnames(typeof(args)) ? R = args.run_config : return nothing
     n_fitnesses = length(F)
     @assert n_fitnesses == R.n_elite + R.n_new "During Selection, the size of the individual performances does not match that of the run config : ($(n_fitnesses) vs elite: $(R.n_elite) + new $(R.n_new))"
     if F[1] isa Vector
@@ -479,7 +475,7 @@ function ga_elite_selection_callback(args::Abstract_GA_SELECTION_ARGS)::Option{V
         order = sortperm(F_) # the correct sorting, where children have preference if same F
         indices = indices[order] # Original individual indices, sorted w.r.t. fitnesses
         μ_best = indices[begin:R.n_elite]
-        return some(μ_best)
+        return μ_best
     end
 end
 
@@ -497,19 +493,19 @@ function _make_ga_population(
         ga_args::GA_POP_ARGS,
         population_callbacks,
         args...,
-    )::Option{Tuple{Population, Float64}}
+    )::Tuple{Population, Float64}
     t = []
     for population_callback in population_callbacks
         fn = get_fn_from_symbol(population_callback)
-        t_e = @elapsed pop_result = fn(ga_args)
-        pop = @unwrap_or pop_result throw("GA Pop function did not return a population")
+        t_e = @elapsed pop = fn(ga_args)
+        pop === nothing && throw("GA Pop function did not return a population")
         empty!(ga_args.population.pop)
         push!(ga_args.population.pop, pop.pop...) # replace pop for succequent calls
         push!(t, t_e)
     end
     tt = mean(t)
     @info "Time Population $tt"
-    return some(tuple(ga_args.population, tt))
+    return tuple(ga_args.population, tt)
 end
 
 """
@@ -522,19 +518,19 @@ function _make_ga_mutations!(
         ga_args::GA_MUTATION_ARGS,
         mutation_callbacks,
         args...,
-    )::Option{Tuple{Population, Float64}}
+    )::Tuple{Population, Float64}
     t = []
     for mutation_callback in mutation_callbacks
         fn = get_fn_from_symbol(mutation_callback)
-        t_e = @elapsed pop_res = fn(ga_args)
-        pop = @unwrap_or pop_res throw("GA Mutation function did not return a population")
+        t_e = @elapsed pop = fn(ga_args)
+        pop === nothing && throw("GA Mutation function did not return a population")
         # empty!(ga_args.population.pop)
         # push!(ga_args.population.pop, pop.pop...) # replace pop for succequent calls
         push!(t, t_e)
     end
     tt = isempty(t) ? 0.0 : mean(t)
     @info "Time Mutations $tt"
-    return some(tuple(ga_args.population, tt))
+    return tuple(ga_args.population, tt)
 end
 
 """
@@ -546,20 +542,19 @@ function _make_ga_output_mutations!(
         ga_args::GA_MUTATION_ARGS,
         output_mutation_callbacks::FN_TYPE,
         args...,
-    )::Option{Tuple{Population, Float64}}
+    )::Tuple{Population, Float64}
     t = []
     for output_callback in output_mutation_callbacks
         fn = get_fn_from_symbol(output_callback)
-        t_e = @elapsed pop_res = fn(ga_args)
-        pop =
-            @unwrap_or pop_res throw("GA Out Mutation function did not return a population")
+        t_e = @elapsed pop = fn(ga_args)
+        pop === nothing && throw("GA Out Mutation function did not return a population")
         # empty!(ga_args.population.pop)
         # push!(ga_args.population.pop, pop.pop...) # replace pop for succequent calls
         push!(t, t_e)
     end
     tt = mean(t)
     @info "Time Output Mutations $tt"
-    return some(tuple(ga_args.population, tt))
+    return tuple(ga_args.population, tt)
 end
 
 # Decoding as 1 + \lambda
@@ -577,28 +572,27 @@ function _make_ga_elite_selection(
         ga_args::GA_SELECTION_ARGS,
         elite_selection_callbacks,
         args...,
-    )::Option{Tuple{Vector{Int}, Float64}}
+    )::Tuple{Vector{Int}, Float64}
     t = []
 
     # FIRST CALL TO CREATE PROGRAMS
     first_callback = elite_selection_callbacks[1]
     fn = get_fn_from_symbol(first_callback)
-    t_e = @elapsed elite_indices_result = fn(ga_args)
-    elite_indices =
-        @unwrap_or elite_indices_result throw(ErrorException("Problem in selection"))
+    t_e = @elapsed elite_indices = fn(ga_args)
+    elite_indices === nothing && throw(ErrorException("Problem in selection"))
     push!(t, t_e)
 
     # CONSECUTIVE CALLS
     for elite_selection_callback in elite_selection_callbacks[2:end]
         fn = get_fn_from_symbol(elite_selection_callback)
         t_e = @elapsed elite_idx = fn(ga_args, elite_indices)
-        elite_indices =
-            @unwrap_or elite_indices_result throw(ErrorException("Problem in selection"))
+        elite_idx === nothing && throw(ErrorException("Problem in selection"))
+        elite_indices = elite_idx
         push!(t, t_e)
     end
     tt = mean(t)
     @info "Time Selection $tt"
-    return some(tuple(elite_indices, tt))
+    return tuple(elite_indices, tt)
 end
 
 
@@ -657,9 +651,11 @@ end
 EVAL BUDGET for GA and MultiThreaded
 """
 function (obj::eval_budget_early_stop)(ga_early_stop_args::GA_EARLYSTOP_ARGS)::Bool
-    n_evals = @unwrap_or _count_evals(ga_early_stop_args.ind_loss_tracker) (
-        @error "Could not count evals for budget"; return false
-    )
+    n_evals = _count_evals(ga_early_stop_args.ind_loss_tracker)
+    if n_evals === nothing
+        @error "Could not count evals for budget"
+        return false
+    end
     obj.cur_budget += n_evals
     decision = decide_max_budget(obj)
     @info "Eval Budget. Curr budget : $(obj.cur_budget)"
@@ -681,8 +677,8 @@ task-local default RNG draws remain schedule-dependent, as without the cache.
 function ga_numbered_new_material_mutation_callback(
         args::Abstract_GA_MUTATION_ARGS, cache::ActiveNodeCache,
         parent_cache::ActiveNodeCache, parent_indices::AbstractVector{<:Integer};
-        check::Bool = false)::Option{Population}
-    :n_elite in fieldnames(typeof(args.run_config)) || return none
+        check::Bool = false)::Union{Population, Nothing}
+    :n_elite in fieldnames(typeof(args.run_config)) || return nothing
     pop = args.population
     @assert length(parent_indices) == length(pop)
     @assert length(cache.entries) >= length(pop)
@@ -698,7 +694,7 @@ function ga_numbered_new_material_mutation_callback(
                 args.meta_library, args.shared_inputs; active_positions=entry)
         end
     end
-    return some(pop)
+    return pop
 end
 
 """
@@ -710,7 +706,7 @@ Genomes use the standard callback's elite references/deepcopy behavior; pooled
 runners may instead copy genomes themselves and call copy_active_nodes!.
 """
 function ga_population_callback(args::GA_POP_ARGS, cache::ActiveNodeCache,
-        parent_cache::ActiveNodeCache, parent_indices::AbstractVector{<:Integer})::Option{Population}
+        parent_cache::ActiveNodeCache, parent_indices::AbstractVector{<:Integer})::Population
     @assert cache !== parent_cache "Use separate source/destination caches"
     config = args.run_config
     n = config.n_elite + config.n_new
@@ -723,13 +719,11 @@ function ga_population_callback(args::GA_POP_ARGS, cache::ActiveNodeCache,
         copy_active_nodes!(cache[i], parent_cache[parent])
     end
     for i in (config.n_elite + 1):n
-        winner_opt, index_opt = tournament_selection(args.population,
+        winner, parent = tournament_selection(args.population,
             config.tournament_size, args.fitnesses; return_idx=true)
-        winner = @unwrap_or winner_opt throw("Tournament could not take place with config : $(config)")
-        parent = @unwrap_or index_opt throw("Tournament did not return a parent index")
         inds[i] = deepcopy(winner)
         parent_indices[i] = parent
         copy_active_nodes!(cache[i], parent_cache[parent])
     end
-    return some(Population(inds))
+    return Population(inds)
 end

@@ -2,7 +2,6 @@
 using Statistics
 using Debugger
 using Term
-using ErrorTypes
 
 ### FIT API ###
 
@@ -405,10 +404,8 @@ function fit(
                 " at $(op.calling_node.id)"
             op_dict = Dict()
             ins = [
-                unwrap_or(
-                        MAGE._extract_input_node_from_operationInput(shared_inputs, inp),
-                        nothing,
-                    ).id for inp in op.inputs
+                MAGE._extract_input_node_from_operationInput(shared_inputs, inp).id for
+                inp in op.inputs
             ]
             Base.insert!(ins, 1, string(op.fn.name))
             op_dict[node_name] = ins

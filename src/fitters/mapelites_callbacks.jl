@@ -54,13 +54,13 @@ end
 """
 Sample `sample size` from archive
 """
-function me_population_callback(pop_args::ME_POP_ARGS)::Option{Population}
+function me_population_callback(pop_args::ME_POP_ARGS)::Population
     Config = pop_args.run_config
     Archive = pop_args.archive
     pop_size = Config.sample_size
     new_pop = sample(Archive, pop_size)
     MAGE.reset_genome!.(new_pop)
-    return some(new_pop)
+    return new_pop
 end
 
 """
@@ -69,7 +69,7 @@ Mutates the whole population
 """
 function me_numbered_new_material_mutation_callback(
         args::Abstract_ME_MUTATION_ARGS,
-    )::Option{Population}
+    )::Population
     Config = args.run_config
     # fs = fieldnames(typeof(Config))
     Pop = args.population
@@ -82,7 +82,7 @@ function me_numbered_new_material_mutation_callback(
             args.shared_inputs,
         )
     end
-    return some(Pop)
+    return Pop
 end
 
 """
@@ -132,19 +132,19 @@ function _make_me_population(
         me_args::ME_POP_ARGS,
         population_callbacks,
         args...,
-    )::Option{Tuple{Population, Float64}}
+    )::Tuple{Population, Float64}
     t = []
     for population_callback in population_callbacks
         fn = get_fn_from_symbol(population_callback)
-        t_e = @elapsed pop_result = fn(me_args)
-        pop = @unwrap_or pop_result throw("ME Pop function did not return a population")
+        t_e = @elapsed pop = fn(me_args)
+        pop === nothing && throw("ME Pop function did not return a population")
         empty!(me_args.population.pop)
         push!(me_args.population.pop, pop.pop...) # replace pop for succequent calls
         push!(t, t_e)
     end
     tt = mean(t)
     @info "Time Population $tt"
-    return some(tuple(me_args.population, tt))
+    return tuple(me_args.population, tt)
 end
 
 """
@@ -153,17 +153,17 @@ function _make_me_mutations!(
         me_args::ME_MUTATION_ARGS,
         mutation_callbacks,
         args...,
-    )::Option{Tuple{Population, Float64}}
+    )::Tuple{Population, Float64}
     t = []
     for mutation_callback in mutation_callbacks
         fn = get_fn_from_symbol(mutation_callback)
-        t_e = @elapsed pop_res = fn(me_args)
-        pop = @unwrap_or pop_res throw("ME Mutation function did not return a population")
+        t_e = @elapsed pop = fn(me_args)
+        pop === nothing && throw("ME Mutation function did not return a population")
         push!(t, t_e)
     end
     tt = mean(t)
     @info "Time Mutations $tt"
-    return some(tuple(me_args.population, tt))
+    return tuple(me_args.population, tt)
 end
 
 function _make_epoch_callbacks_calls(

@@ -162,12 +162,12 @@ struct runConf <: AbstractRunConf
     output_mutation_rate::Float64
 end
 
-function _verif_config_ga(n_elite::Int, n_new::Int, tournament_size::Int)::Option{Int}
+function _verif_config_ga(n_elite::Int, n_new::Int, tournament_size::Int)::Int
     @assert n_elite >= 1 "The elite truncation needs to involve more than 1 individual"
     @assert n_new >= 1 "The 'extra' population has to be > 1"
     # @assert tournament_size <= n_elite "The tournament has to involve at most the number of elite individuals ($tournament_size should be <= $n_elite)"
     @assert tournament_size >= 1 "The tournament has to involve at least one elite individual"
-    return some(1)
+    return 1
 end
 
 function _info_config_ga(n_elite::Int, n_new::Int, tournament_size::Int)

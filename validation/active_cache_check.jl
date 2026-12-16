@@ -1,4 +1,4 @@
-using Test, Random, MAGE, ErrorTypes
+using Test, Random, MAGE
 const U = MAGE
 function cache_fixture(; typed=false, n=100)
     types = typed ? [Float64, Int] : [Float64]
@@ -225,10 +225,10 @@ function run_active_cache_tests()
         args=U.GA_POP_ARGS(pop,1,conf,f.arch,nc,f.ml,[1.0,2.0],[1])
         parents=zeros(Int,4)
         Random.seed!(555)
-        reference=@unwrap_or U.ga_population_callback(args) error("selection")
+        reference=U.ga_population_callback(args)
         nextr=rand(UInt64)
         Random.seed!(555)
-        children=@unwrap_or U.ga_population_callback(args,dest,source,parents) error("selection")
+        children=U.ga_population_callback(args,dest,source,parents)
         @test rand(UInt64)==nextr
         @test cache_values.(children.pop)==cache_values.(reference.pop)
         @test all(check_active_nodes(dest[i],children[i],f.ml,f.arch,f.shared) for i in 1:4)

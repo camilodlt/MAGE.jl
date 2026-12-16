@@ -11,7 +11,6 @@ using ImageCore
 using ImageMorphology
 using ImageFiltering
 using Statistics
-using ErrorTypes
 
 const USING_RETEST = isdefined(@__MODULE__, :ReTest)
 

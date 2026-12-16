@@ -52,50 +52,44 @@ end
 Returns the `CGPNode`, as is.
 """
 function _extract_input_node_from_operationInput(_::SharedInput, node::CGPNode)
-    return some(node)
+    return node
 end
 
 function _extract_input_node_from_operationInput(_::SharedInput, node::ConstantNode)
-    return some(node)
+    return node
 end
 
 """
-    _bad_opInput_extraction(i::Int)::Result{InputNode,Nothing}
+    _bad_opInput_extraction(i::Int)::Nothing
 
-Warns and returns none. 
+Warns and returns `nothing`.
 """
-function _bad_opInput_extraction(i::Int)::ResultConstructor{Nothing, Err}
+function _bad_opInput_extraction(i::Int)::Nothing
     @warn "Tried to index program input's at bad index ($i)"
-    return none
+    return nothing
 end
 
 """
-
 Indexes the program's inputs at `promise.index_at`.
-Bounds are checked:
-
-- Ok case : returns the corresponding  
+Bounds are checked; returns the corresponding `InputNode` or `nothing` if out of bounds.
 """
 function _extract_input_node_from_operationInput(
         program_inputs::SharedInput,
         promise::InputPromise,
-    )::Option{InputNode}
+    )::Union{InputNode, Nothing}
     A = program_inputs.inputs
     i = promise.index_at
-    return checkbounds(Bool, A, i) ? some(A[i]) : _bad_opInput_extraction(i)
+    return checkbounds(Bool, A, i) ? A[i] : _bad_opInput_extraction(i)
 end
 
 """
-
-Extract the real input holder from a `OperationInput`. The input holder might be : 
-
-- InputNode
-- CGPNode 
+Extract the real input holder from an `OperationInput` (`InputNode`, `CGPNode`,
+`ConstantNode`, or `nothing` if an `InputPromise` is out of bounds).
 """
 function _extract_input_node_from_operationInput(
         program_inputs::SharedInput,
         operation_input::OperationInput,
-    )::Option{Union{CGPNode, ConstantNode, InputNode}}
+    )::Union{CGPNode, ConstantNode, InputNode, Nothing}
     return _extract_input_node_from_operationInput(program_inputs, operation_input.input)
 end
 

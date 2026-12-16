@@ -74,10 +74,7 @@ function fit_me_atari_mt(
             meta_library,
         )
         if iteration != 1
-            population, time_pop =
-                @unwrap_or _make_me_population(me_pop_args, population_callbacks) throw(
-                    "Could not unwrap make_population",
-                )
+            population, time_pop = _make_me_population(me_pop_args, population_callbacks)
         end
         # Program mutations ---
         me_mutation_args = ME_MUTATION_ARGS(
@@ -90,10 +87,7 @@ function fit_me_atari_mt(
             meta_library,
             shared_inputs,
         )
-        population, time_mut =
-            @unwrap_or _make_me_mutations!(me_mutation_args, mutation_callbacks) throw(
-                "Could not unwrap make_me_mutations",
-            )
+        population, time_mut = _make_me_mutations!(me_mutation_args, mutation_callbacks)
 
         # Output mutations ---
         # population, time_out_mut = @unwrap_or _make_ga_output_mutations!(

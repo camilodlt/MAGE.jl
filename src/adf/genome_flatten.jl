@@ -338,7 +338,8 @@ function operation_input_position(
         input_mapping::Dict{Int, Tuple{Int, Int}},
         node_mapping::Dict{String, Tuple{Int, Int}},
     )::Tuple{Int, Int}
-    source_node = _extract_input_node_from_operationInput(program.program_inputs, op_input) |> unwrap
+    source_node = _extract_input_node_from_operationInput(program.program_inputs, op_input)
+    source_node === nothing && throw(ErrorException("Could not extract the input node from operation."))
     return operation_input_position(source_node, input_mapping, node_mapping)
 end
 
@@ -411,7 +412,8 @@ Example: `adf_1(tmp4, x2)` maps ADF input 1 to `tmp4` and input 2 to `x2`.
 function call_input_mapping(call_operation::Operation, call_program::Program)::Dict{Int, Tuple{Int, Int}}
     mapping = Dict{Int, Tuple{Int, Int}}()
     for (input_index, op_input) in enumerate(call_operation.inputs)
-        source_node = _extract_input_node_from_operationInput(call_program.program_inputs, op_input) |> unwrap
+        source_node = _extract_input_node_from_operationInput(call_program.program_inputs, op_input)
+        source_node === nothing && throw(ErrorException("Could not extract the input node from operation."))
         mapping[input_index] = (source_node.x_position, source_node.y_position)
     end
     return mapping

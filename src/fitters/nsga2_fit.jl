@@ -158,10 +158,7 @@ function fit_nsga2_atari_mt(
         )
         if iteration > 1
             # Compute offspring
-            offspring, time_pop =
-                @unwrap_or _make_nsga2_population(nsga2_pop_args, population_callbacks) throw(
-                    "Could not unwrap make_population",
-                )
+            offspring, time_pop = _make_nsga2_population(nsga2_pop_args, population_callbacks)
             # Offspring mutation
             nsga2_mutation_args = NSGA2_MUTATION_ARGS(
                 offspring,
@@ -172,10 +169,7 @@ function fit_nsga2_atari_mt(
                 meta_library,
                 shared_inputs,
             )
-            offspring, time_mut =
-                @unwrap_or _make_nsga2_mutations!(nsga2_mutation_args, mutation_callbacks) throw(
-                    "Could not unwrap make_me_mutations",
-                )
+            offspring, time_mut = _make_nsga2_mutations!(nsga2_mutation_args, mutation_callbacks)
 
             # Output mutations ---
             # offspring, time_out_mut = @unwrap_or _make_ga_output_mutations!(
@@ -243,10 +237,10 @@ function fit_nsga2_atari_mt(
         # Survival selection
         nsga2_selection_args =
             NSGA2_SELECTION_ARGS(ranks, distances, full_population, run_config)
-        survival_idx, time_survival = @unwrap_or _make_nsga2_survival_selection(
+        survival_idx, time_survival = _make_nsga2_survival_selection(
             nsga2_selection_args,
             survival_selection_callbacks,
-        ) throw("Could not unwrap make_nsga2_selection")
+        )
 
         ind_performances = fitness_values[survival_idx]
         elite_ranks = ranks[survival_idx]

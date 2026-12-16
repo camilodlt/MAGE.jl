@@ -17,8 +17,6 @@ module MAGE
     import DuckDB
     import SearchNetworks as sn
     using Dates
-    using ErrorTypes
-    using ErrorTypes: ResultConstructor
     using DataFlowTasks
     using Logging
     using LinearAlgebra

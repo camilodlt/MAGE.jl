@@ -119,10 +119,7 @@ function fit_ga(
             meta_library,
             ind_performances,
         )
-        population, time_pop =
-            @unwrap_or _make_ga_population(ga_pop_args, population_callbacks) throw(
-                "Could not unwrap make_population",
-            )
+        population, time_pop = _make_ga_population(ga_pop_args, population_callbacks)
         @info "Time Population $time_pop"
 
         # Program mutations ---
@@ -135,17 +132,14 @@ function fit_ga(
             meta_library,
             shared_inputs,
         )
-        population, time_mut =
-            @unwrap_or _make_ga_mutations!(ga_mutation_args, mutation_callbacks) throw(
-                "Could not unwrap make_ga_mutations",
-            )
+        population, time_mut = _make_ga_mutations!(ga_mutation_args, mutation_callbacks)
         @info "Time Mutation $time_mut"
 
         # Output mutations ---
-        population, time_out_mut = @unwrap_or _make_ga_output_mutations!(
+        population, time_out_mut = _make_ga_output_mutations!(
             ga_mutation_args,
             output_mutation_callbacks,
-        ) throw("Could not unwrap make_ga_output_mutations")
+        )
         @info "Time Out Mutation $time_out_mut"
 
         # Genotype to Phenotype mapping ---
@@ -215,10 +209,10 @@ function fit_ga(
             meta_library,
             population_programs,
         )
-        elite_idx, time_elite = @unwrap_or _make_ga_elite_selection(
+        elite_idx, time_elite = _make_ga_elite_selection(
             ga_selection_args,
             elite_selection_callbacks,
-        ) throw("Could not unwrap make_ga_selection")
+        )
 
         elite_fitnesses = ind_performances[elite_idx]
         elite_best_fitness = minimum(skipmissing(elite_fitnesses))
@@ -379,10 +373,7 @@ function fit_ga_mt(
             meta_library,
             ind_performances,
         )
-        population, time_pop =
-            @unwrap_or _make_ga_population(ga_pop_args, population_callbacks) throw(
-                "Could not unwrap make_population",
-            )
+        population, time_pop = _make_ga_population(ga_pop_args, population_callbacks)
 
         # Program mutations ---
         ga_mutation_args = GA_MUTATION_ARGS(
@@ -394,10 +385,7 @@ function fit_ga_mt(
             meta_library,
             shared_inputs,
         )
-        population, time_mut =
-            @unwrap_or _make_ga_mutations!(ga_mutation_args, mutation_callbacks) throw(
-                "Could not unwrap make_ga_mutations",
-            )
+        population, time_mut = _make_ga_mutations!(ga_mutation_args, mutation_callbacks)
 
         # Output mutations ---
         # population, time_out_mut = @unwrap_or _make_ga_output_mutations!(
@@ -450,10 +438,10 @@ function fit_ga_mt(
             population_programs,
         )
 
-        elite_idx, time_elite = @unwrap_or _make_ga_elite_selection(
+        elite_idx, time_elite = _make_ga_elite_selection(
             ga_selection_args,
             elite_selection_callbacks,
-        ) throw("Could not unwrap make_ga_selection")
+        )
 
         elite_fitnesses = ind_performances[elite_idx]
         elite_best_fitness = minimum(skipmissing(elite_fitnesses))
@@ -616,10 +604,7 @@ function fit_ga_meanbatch_mt(
             meta_library,
             ind_performances,
         )
-        population, time_pop =
-            @unwrap_or _make_ga_population(ga_pop_args, population_callbacks) throw(
-                "Could not unwrap make_population",
-            )
+        population, time_pop = _make_ga_population(ga_pop_args, population_callbacks)
 
         # Program mutations ---
         ga_mutation_args = GA_MUTATION_ARGS(
@@ -631,10 +616,7 @@ function fit_ga_meanbatch_mt(
             meta_library,
             shared_inputs,
         )
-        population, time_mut =
-            @unwrap_or _make_ga_mutations!(ga_mutation_args, mutation_callbacks) throw(
-                "Could not unwrap make_ga_mutations",
-            )
+        population, time_mut = _make_ga_mutations!(ga_mutation_args, mutation_callbacks)
 
         # Output mutations ---
         # population, time_out_mut = @unwrap_or _make_ga_output_mutations!(
@@ -700,10 +682,10 @@ function fit_ga_meanbatch_mt(
             population_programs,
         )
 
-        elite_idx, time_elite = @unwrap_or _make_ga_elite_selection(
+        elite_idx, time_elite = _make_ga_elite_selection(
             ga_selection_args,
             elite_selection_callbacks,
-        ) throw("Could not unwrap make_ga_selection")
+        )
 
         elite_fitnesses = ind_performances[elite_idx]
         elite_best_fitness = minimum(skipmissing(elite_fitnesses))

@@ -308,14 +308,10 @@ Selects two distinct parents from `inds` using tournament selection.
 - `(parent1, parent2, ith1, ith2)`: Selected parents and their indices.
 """
 function _select_two_parents_for_crossover(inds, tournament_size, fitness)
-    p1 = tournament_selection(inds, tournament_size, fitness; return_idx = true)
-    parent1 = @? p1[1] # unwrap or raise error
-    ith1 = @? p1[2]
+    parent1, ith1 = tournament_selection(inds, tournament_size, fitness; return_idx = true)
     # Ensure p2 is different from p1
     while true
-        p2 = tournament_selection(inds, tournament_size, fitness; return_idx = true)
-        parent2 = @? p2[1] # unwrap or raise error
-        ith2 = @? p2[2]
+        parent2, ith2 = tournament_selection(inds, tournament_size, fitness; return_idx = true)
         if ith1 != ith2
             return parent1, parent2, ith1, ith2
         end

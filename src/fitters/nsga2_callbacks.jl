@@ -46,7 +46,7 @@ function tournament_selection_multiobj(
     tournament_size::Int,
     ranks::Vector{Int64},
     distances::Vector{Float64},
-)::Option{UTGenome}
+)::UTGenome
     # Sample the elite
     indices = 1:length(population) # to sort both vectors (fitnesses and pop)
     subset = sample(indices, tournament_size, replace = false) # sample a portion of the elite population
@@ -63,7 +63,7 @@ function tournament_selection_multiobj(
     else
         index_best = subset[indexes_best_ranks[1]]
     end
-    some(population[index_best])
+    return population[index_best]
 end
 
 ######################################################
@@ -73,7 +73,7 @@ end
 """
 Compute offspring with tournament selection based on rank and crowding distance
 """
-function nsga2_population_callback(pop_args::NSGA2_POP_ARGS)::Option{Population}
+function nsga2_population_callback(pop_args::NSGA2_POP_ARGS)::Population
     Config = pop_args.run_config
     Pop = pop_args.population
     pop_size = Config.pop_size
@@ -82,17 +82,15 @@ function nsga2_population_callback(pop_args::NSGA2_POP_ARGS)::Option{Population}
 
     # Tournament (adding individuals with others selected with tournament)
     for ith_new = 1:Config.pop_size
-        winner = @unwrap_or tournament_selection_multiobj(
+        winner = tournament_selection_multiobj(
             Pop,
             Config.tournament_size,
             pop_args.ranks,
             pop_args.distances,
-        ) throw(
-            "Tournament could not take place with config : $(Config), ranks : $pop_args.ranks, and distances $pop_args.distances",
         )
         inds[ith_new] = deepcopy(winner)
     end
-    return some(Population(inds))
+    return Population(inds)
 end
 
 """
@@ -100,7 +98,7 @@ Mutates the offspring
 """
 function nsga2_numbered_new_material_mutation_callback(
     args::Abstract_NSGA2_MUTATION_ARGS,
-)::Option{Population}
+)::Population
     Config = args.run_config
     Pop = args.population
     for individual in Pop
@@ -112,7 +110,7 @@ function nsga2_numbered_new_material_mutation_callback(
             args.shared_inputs,
         )
     end
-    return some(Pop)
+    return Pop
 end
 
 function nsga2_decoding_callback(
@@ -147,19 +145,19 @@ function _make_nsga2_population(
     nsga2_args::NSGA2_POP_ARGS,
     population_callbacks,
     args...,
-)::Option{Tuple{Population,Float64}}
+)::Tuple{Population,Float64}
     t = []
     for population_callback in population_callbacks
         fn = get_fn_from_symbol(population_callback)
-        t_e = @elapsed pop_result = fn(nsga2_args)
-        pop = @unwrap_or pop_result throw("NSGA2 Pop function did not return a population")
+        t_e = @elapsed pop = fn(nsga2_args)
+        pop === nothing && throw("NSGA2 Pop function did not return a population")
         empty!(nsga2_args.population.pop)
         push!(nsga2_args.population.pop, pop.pop...) # replace pop for succequent calls
         push!(t, t_e)
     end
     tt = mean(t)
     @info "Time Population $tt"
-    return some(tuple(nsga2_args.population, tt))
+    return tuple(nsga2_args.population, tt)
 end
 
 """
@@ -169,18 +167,17 @@ function _make_nsga2_mutations!(
     nsga2_args::NSGA2_MUTATION_ARGS,
     mutation_callbacks,
     args...,
-)::Option{Tuple{Population,Float64}}
+)::Tuple{Population,Float64}
     t = []
     for mutation_callback in mutation_callbacks
         fn = get_fn_from_symbol(mutation_callback)
-        t_e = @elapsed pop_res = fn(nsga2_args)
-        pop =
-            @unwrap_or pop_res throw("NSGA2 Mutation function did not return a population")
+        t_e = @elapsed pop = fn(nsga2_args)
+        pop === nothing && throw("NSGA2 Mutation function did not return a population")
         push!(t, t_e)
     end
     tt = mean(t)
     @info "Time Mutations $tt"
-    return some(tuple(nsga2_args.population, tt))
+    return tuple(nsga2_args.population, tt)
 end
 
 function _make_epoch_callbacks_calls(
@@ -228,31 +225,30 @@ function _make_nsga2_survival_selection(
     nsga2_args::NSGA2_SELECTION_ARGS,
     survival_selection_callbacks,
     args...,
-)::Option{Tuple{Vector{Int},Float64}}
+)::Tuple{Vector{Int},Float64}
     t = []
 
     # FIRST CALL TO CREATE PROGRAMS 
     first_callback = survival_selection_callbacks[1]
     fn = get_fn_from_symbol(first_callback)
-    t_e = @elapsed elite_indices_result = fn(nsga2_args)
-    elite_indices =
-        @unwrap_or elite_indices_result throw(ErrorException("Problem in selection"))
+    t_e = @elapsed elite_indices = fn(nsga2_args)
+    elite_indices === nothing && throw(ErrorException("Problem in selection"))
     push!(t, t_e)
 
     # CONSECUTIVE CALLS 
     for selection_callback in survival_selection_callbacks[2:end]
         fn = get_fn_from_symbol(selection_callback)
         t_e = @elapsed elite_idx = fn(nsga2_args, elite_indices)
-        elite_indices =
-            @unwrap_or elite_indices_result throw(ErrorException("Problem in selection"))
+        elite_idx === nothing && throw(ErrorException("Problem in selection"))
+        elite_indices = elite_idx
         push!(t, t_e)
     end
     tt = mean(t)
     @info "Time Selection $tt"
-    return some(tuple(elite_indices, tt))
+    return tuple(elite_indices, tt)
 end
 
-function nsga2_survival_selection_callback(args::NSGA2_SELECTION_ARGS)::Option{Vector{Int}}
+function nsga2_survival_selection_callback(args::NSGA2_SELECTION_ARGS)::Vector{Int}
     ranks = args.ranks
     distances = args.distances
     full_population = args.population
@@ -275,7 +271,7 @@ function nsga2_survival_selection_callback(args::NSGA2_SELECTION_ARGS)::Option{V
         end
     end
     @assert length(indexes) == pop_size "During survival selection $length(indexes) elements were selected, expected $pop_size."
-    return some(indexes)
+    return indexes
 end
 
 # function _make_ga_output_mutations!(

@@ -47,8 +47,8 @@ end
 
 """Resolve a node or input promise to its current value."""
 @inline function _extract_input_for_eval(input::OperationInput, program_inputs::SharedInput)
-    R_node = _extract_input_node_from_operationInput(program_inputs, input)
-    node = @unwrap_or R_node throw(
+    node = _extract_input_node_from_operationInput(program_inputs, input)
+    node === nothing && throw(
         ErrorException("Could not extract the input from operation."),
     )
     return get_node_value(node)

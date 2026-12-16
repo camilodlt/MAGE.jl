@@ -34,9 +34,9 @@ function free_recursive_decode_node!(
 
     # TODO EXTRA PARAMS ???
     for operation_input in inputs
-        R_next_calling_node =
+        next_calling_node =
             _extract_input_node_from_operationInput(shared_inputs, operation_input)
-        next_calling_node = @unwrap_or R_next_calling_node throw(
+        next_calling_node === nothing && throw(
             ErrorException("Could not extract the input from operation."),
         )
         next_type_idx = operation_input.type_idx # op_input is the next 

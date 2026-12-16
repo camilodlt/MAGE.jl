@@ -7,16 +7,14 @@
         promise = InputPromise(1)
         op = MAGE.OperationInput(promise, 1, Int)
         res = MAGE._extract_input_node_from_operationInput(shared_inputs, op)
-        v = unwrap_or(res, 0)
-        v != 0 && v.value == 10
+        res !== nothing && res.value == 10
     end
     # Good Indexing on promise (second)
     @test begin
         promise = InputPromise(2)
         op = MAGE.OperationInput(promise, 1, Int)
         res = MAGE._extract_input_node_from_operationInput(shared_inputs, op)
-        v = unwrap_or(res, 0)
-        v != 0 && v.value == 2
+        res !== nothing && res.value == 2
     end
 
     # Bad Indexing on promise
@@ -24,7 +22,7 @@
         promise = InputPromise(3)
         op = MAGE.OperationInput(promise, 1, Int)
         res = MAGE._extract_input_node_from_operationInput(shared_inputs, op)
-        is_error(res)
+        res === nothing
     end
 end
 
@@ -34,7 +32,6 @@ end
     @test begin
         op = MAGE.OperationInput(program_nodes[1], 1, Int)
         res = MAGE._extract_input_node_from_operationInput(shared_inputs, op)
-        v = unwrap_or(res, 0)
-        v isa CGPNode && v.value == 1
+        res isa CGPNode && res.value == 1
     end
 end

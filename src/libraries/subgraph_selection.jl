@@ -38,10 +38,9 @@ function _trace_dependencies(
     # Recursively trace the dependencies of the inputs to this operation
     for op_input in operation.inputs
         # We need the actual node (CGPNode, ConstantNode, or InputNode)
-        # The unwrap is safe if the program is valid.
         input_node =
-            _extract_input_node_from_operationInput(program.program_inputs, op_input) |>
-            unwrap
+            _extract_input_node_from_operationInput(program.program_inputs, op_input)
+        input_node === nothing && throw(ErrorException("Could not extract the input node from operation."))
 
         # We only recurse on evolvable nodes within the chromosome body.
         # InputNodes and ConstantNodes are the leaves of our dependency trace.
@@ -109,11 +108,11 @@ function select_random_subgraph(
         subgraph_inputs = Set{AbstractNode}()
         for op in subgraph_ops
             for op_input in op.inputs
-                node =
-                    _extract_input_node_from_operationInput(
+                node = _extract_input_node_from_operationInput(
                     program.program_inputs,
                     op_input,
-                ) |> unwrap
+                )
+                node === nothing && throw(ErrorException("Could not extract the input node from operation."))
 
                 # An input to the subgraph is a node that is *used* by an operation
                 # but is not *produced* by any operation within the subgraph.
@@ -156,7 +155,8 @@ function select_random_subgraph(
         for op in subgraph_ops
             new_op_inputs = OperationInput[]
             for op_input in op.inputs
-                original_node = _extract_input_node_from_operationInput(program.program_inputs, op_input) |> unwrap
+                original_node = _extract_input_node_from_operationInput(program.program_inputs, op_input)
+                original_node === nothing && throw(ErrorException("Could not extract the input node from operation."))
                 if original_node in keys(node_to_new_input_idx)
                     # This was an input to the subgraph, create an InputPromise to the new SharedInput
                     new_idx = node_to_new_input_idx[original_node]
