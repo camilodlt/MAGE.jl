@@ -21,11 +21,60 @@ struct PreparedPopulation{E,S}
     programs::PopulationPrograms
     architecture::modelArchitecture
     library::MetaLibrary
-    sequences::Vector{SequentialProgram}
+    _sequences::Base.RefValue{Union{Nothing,Vector{SequentialProgram}}}
     sample_type::Type
     output_types::Vector{Type}
     state::S
     workers::Vector{S}
+end
+
+"""Lazily compile and cache per-individual `SequentialProgram`s when `.sequences` is accessed."""
+# `@noinline` keeps the cold compilation path out of callers that access `prepared.sequences`.
+@noinline function _build_prepared_sequences(prepared::PreparedPopulation)::Vector{SequentialProgram}
+    ref = getfield(prepared, :_sequences)
+    sequences = ref[]
+    if sequences === nothing
+        arch = getfield(prepared, :architecture)
+        ml = getfield(prepared, :library)
+        programs = getfield(prepared, :programs)
+        sequences = SequentialProgram[compile_program(ind, arch, ml) for ind in programs]
+        ref[] = sequences
+    end
+    return sequences
+end
+
+"""Expose `.sequences` lazily while letting all other field accesses constant-fold to `getfield`."""
+# `@inline` ensures Julia constant-folds `name === :sequences` for every statically-known property.
+@inline function Base.getproperty(prepared::PreparedPopulation, name::Symbol)
+    if name === :sequences
+        sequences = getfield(prepared, :_sequences)[]
+        return sequences === nothing ? _build_prepared_sequences(prepared) : sequences
+    end
+    return getfield(prepared, name)
+end
+
+"""List public properties of `PreparedPopulation`, exposing `:sequences` instead of `:_sequences`."""
+Base.propertynames(::PreparedPopulation, private::Bool = false) =
+    private ? fieldnames(PreparedPopulation) :
+    (:evaluator, :programs, :architecture, :library, :sequences, :sample_type, :output_types, :state, :workers)
+
+"""Total local active steps across all individuals without forcing SequentialProgram compilation."""
+function active_step_count(prepared::PreparedPopulation)::Int
+    state = prepared.state
+    if state isa InterpreterState
+        return sum(ind -> length(_local_nodes(ind)), prepared.programs; init = 0)
+    elseif state isa Vector
+        total = 0
+        for worker_state in state
+            total += length(@inbounds worker_state.graph.individual_local_steps[1])
+        end
+        return total
+    end
+    total = 0
+    for ids in state.graph.individual_local_steps
+        total += length(ids)
+    end
+    return total
 end
 
 """Prepare the default typed evaluator for one generation."""
@@ -44,19 +93,24 @@ function prepare_population(evaluator::PopulationEvaluator, programs::Population
         arch::modelArchitecture, ml::MetaLibrary; merge::Bool = true)
     length(programs) > 0 || throw(ArgumentError("empty population"))
     types = _population_types(programs, arch)
-    sequences = SequentialProgram[]
     if evaluator isa InterpreterEvaluator
         state = _interpreter_state(programs, arch, ml)
+        sequences_ref = Ref{Union{Nothing,Vector{SequentialProgram}}}(SequentialProgram[])
     else
-        sequences = [compile_program(ind, arch, ml) for ind in programs]
+        methods_table = _ensure_methods_table_synced!(ml)
         if merge
-            state = _graph_state(evaluator, PopulationSequentialProgram(sequences), arch)
+            graph = PopulationSequentialProgram(programs, arch)
+            state = _graph_state(evaluator, graph, arch, methods_table)
         else
-            state = [_graph_state(evaluator, PopulationSequentialProgram(seq), arch) for seq in sequences]
+            node_scratch = _NodeIntCache()
+            state = [_graph_state(evaluator,
+                PopulationSequentialProgram(ind, arch; node_scratch = node_scratch),
+                arch, methods_table) for ind in programs]
         end
+        sequences_ref = Ref{Union{Nothing,Vector{SequentialProgram}}}(nothing)
     end
     sample_type = Tuple{arch.inputs_types...}
-    return PreparedPopulation(evaluator, programs, arch, ml, sequences, sample_type, types, state, [state])
+    return PreparedPopulation(evaluator, programs, arch, ml, sequences_ref, sample_type, types, state, [state])
 end
 
 """Read output types directly from the decoded nodes, including for the interpreter."""
@@ -73,23 +127,28 @@ function _population_types(programs, arch)
 end
 
 """Include inactive chromosome types so engine choice stays stable across generations."""
-function _graph_state(strategy::CompiledEvaluator, graph, arch)
+function _graph_state(strategy::CompiledEvaluator, graph, arch, methods_table = nothing)
     pool = BufferPool([arch.inputs_types; arch.chromosomes_types])
-    return TypedEvaluator(graph, pool; engine = strategy.engine, batch_size = strategy.batch_size)
+    return TypedEvaluator(graph, pool; engine = strategy.engine, batch_size = strategy.batch_size,
+        methods_table = methods_table)
 end
 
 """Reject incompatible output layouts before entering the single-matrix kernel."""
-function _graph_state(strategy::SREvaluator, graph, arch)
+function _graph_state(strategy::SREvaluator, graph, arch, methods_table = nothing)
     _output_types(graph) == [Float64] || throw(ArgumentError("SR requires one Float64 output"))
     all(isbitstype, _value_types(graph)) || throw(ArgumentError("SR requires scalar values"))
     # The SR writer indexes tile storage directly. Validate this invariant before @inbounds.
-    all(refs -> only(refs) isa PopulationSequentialTmpRef, graph.individual_outputs) ||
-        throw(ArgumentError("SR requires a computed output"))
-    return TypedEvaluator(graph; engine = :tiled, batch_size = strategy.batch_size)
+    for refs in graph.individual_outputs
+        if length(refs) != 1 || !((@inbounds refs[1]) isa PopulationSequentialTmpRef)
+            throw(ArgumentError("SR requires a computed output"))
+        end
+    end
+    return TypedEvaluator(graph; engine = :tiled, batch_size = strategy.batch_size,
+        methods_table = methods_table)
 end
 
 """Allocate untyped temporary storage for one task."""
-_graph_state(::SequentialEvaluator, graph, arch) = _sequential_state(graph)
+_graph_state(::SequentialEvaluator, graph, arch, methods_table = nothing) = _sequential_state(graph)
 
 """
     evaluate_population!(outputs, prepared, samples; step_values=nothing, individual_times=nothing, check=false)

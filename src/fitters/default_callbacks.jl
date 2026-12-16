@@ -893,6 +893,8 @@ function default_decoding_callback(population::Population, generation::Int,
     return programs
 end
 
+# Retired (2026-12-16): NodeDecodeTable superseded by MetaLibraryMethodsTable + single-pass decode.
+#=
 """
     default_decoding_callback(population, generation, config, arch, nc, ml, shared, table::NodeDecodeTable)
     default_decoding_callback(population, generation, config, arch, nc, ml, shared, table::NodeDecodeTable, cache::ActiveNodeCache)
@@ -913,3 +915,4 @@ function default_decoding_callback(population::Population, generation::Int,
     end
     programs
 end
+=#

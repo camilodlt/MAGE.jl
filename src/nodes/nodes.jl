@@ -225,6 +225,9 @@ inputs.
 `y_pos` is the index of the chromosome (i.e. the type) this input belongs to,
 which is how a typed connexion can reach it.
 """
+# Shared immutable-by-convention empty material for InputNodes (avoids per-node allocation).
+const _EMPTY_INPUT_NODE_MATERIAL = NodeMaterial()
+
 mutable struct InputNode <: AbstractNonEvolvableNode
     node_material::NodeMaterial
     value::Any
@@ -236,7 +239,18 @@ mutable struct InputNode <: AbstractNonEvolvableNode
     function InputNode(value::Any, x_pos::Int, x_real_pos::Int, y_pos::Int)
         id = "inp ($x_pos,$y_pos)"
         return new(
-            NodeMaterial(), # empty node material
+            _EMPTY_INPUT_NODE_MATERIAL, # empty node material
+            value,
+            x_pos,
+            x_real_pos,
+            y_pos,
+            id,
+        )
+    end
+    # Direct constructor reusing an existing `id` string (used by `Base.similar(::SharedInput)`).
+    function InputNode(value::Any, x_pos::Int, x_real_pos::Int, y_pos::Int, id::String)
+        return new(
+            _EMPTY_INPUT_NODE_MATERIAL,
             value,
             x_pos,
             x_real_pos,

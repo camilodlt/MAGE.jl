@@ -252,31 +252,275 @@ function _decode_method(fn::FunctionWrapper, arg_tuple_type::Type,
     return m
 end
 
+# ---------------------------------------------------------------------------
+# Per-task node operation cache
+# ---------------------------------------------------------------------------
+
+# Reusable per-task open-addressed identity map (node === node -> Operation).
+# Capacity is always a power of two and load factor stays <= 0.5, so linear
+# probing is guaranteed to hit an empty (`nothing`) slot without wrap-around
+# cycles. `used` records occupied slot indices so `_clear_op_cache!` zeroes
+# only touched slots in O(active_nodes) time (avoiding `empty!(IdDict)` full
+# table scans) with zero per-genome allocations and retains no node references
+# after decode returns. `in_use` guards against re-entrant decode calls on the
+# same task.
+mutable struct _NodeOpCache
+    keys::Vector{Any}
+    values::Vector{Any}
+    used::Vector{Int}
+    count::Int
+    in_use::Bool
+end
+
+"""Create an empty `_NodeOpCache` with power-of-two capacity `capacity`."""
+function _NodeOpCache(capacity::Int = 64)
+    @assert capacity >= 2 && ispow2(capacity) "Expected power-of-two capacity >= 2, got $capacity"
+    return _NodeOpCache(
+        fill!(Vector{Any}(undef, capacity), nothing),
+        fill!(Vector{Any}(undef, capacity), nothing),
+        Int[], 0, false,
+    )
+end
+
+"""Reset all touched slots in `cache` without retaining node or operation references."""
+function _clear_op_cache!(cache::_NodeOpCache)
+    keys = cache.keys
+    values = cache.values
+    @inbounds for slot in cache.used
+        keys[slot] = nothing
+        values[slot] = nothing
+    end
+    empty!(cache.used)
+    cache.count = 0
+    return nothing
+end
+
+"""Double the backing table of `cache` and rehash all live entries via `cache.used`."""
+function _grow_op_cache!(cache::_NodeOpCache)
+    old_keys = cache.keys
+    old_values = cache.values
+    new_capacity = length(old_keys) << 1
+    new_keys = fill!(Vector{Any}(undef, new_capacity), nothing)
+    new_values = fill!(Vector{Any}(undef, new_capacity), nothing)
+    mask = UInt(new_capacity - 1)
+    used = cache.used
+    @inbounds for i in eachindex(used)
+        old_slot = used[i]
+        key = old_keys[old_slot]
+        val = old_values[old_slot]
+        # Masking with `UInt(new_capacity - 1)` clears the high bit before `Int(...)`, avoiding `InexactError`.
+        slot = Int(objectid(key) & mask) + 1
+        while new_keys[slot] !== nothing
+            slot = (slot & Int(mask)) + 1
+        end
+        new_keys[slot] = key
+        new_values[slot] = val
+        used[i] = slot
+    end
+    cache.keys = new_keys
+    cache.values = new_values
+    return nothing
+end
+
+"""Look up the cached `Operation` for `node` by object identity, or `nothing` on miss."""
+@inline function _get_op_cache(cache::_NodeOpCache, node::AbstractEvolvableNode)::Union{Nothing,Operation}
+    keys = cache.keys
+    mask = length(keys) - 1
+    # Masking `UInt` objectid into `0:(cap - 1)` before `Int(...)` prevents sign-bit `InexactError`.
+    slot = Int(objectid(node) & UInt(mask)) + 1
+    @inbounds while true
+        key = keys[slot]
+        key === nothing && return nothing
+        key === node && return cache.values[slot]::Operation
+        slot = (slot & mask) + 1
+    end
+end
+
+"""Insert or update `node => op` in `cache`, growing before load exceeds 0.5."""
+@inline function _set_op_cache!(cache::_NodeOpCache, node::AbstractEvolvableNode, op::Operation)
+    if (cache.count + 1) * 2 > length(cache.keys)
+        _grow_op_cache!(cache)
+    end
+    keys = cache.keys
+    mask = length(keys) - 1
+    slot = Int(objectid(node) & UInt(mask)) + 1
+    @inbounds while true
+        key = keys[slot]
+        if key === nothing
+            keys[slot] = node
+            cache.values[slot] = op
+            push!(cache.used, slot)
+            cache.count += 1
+            return nothing
+        elseif key === node
+            cache.values[slot] = op
+            return nothing
+        end
+        slot = (slot & mask) + 1
+    end
+end
+
+const _DECODE_OP_CACHE_KEY = :_mage_decode_op_cache
+
+"""Return this task's reusable `_NodeOpCache`, allocating it on first use."""
+function _task_decode_op_cache()::_NodeOpCache
+    tls = task_local_storage()
+    cache = get(tls, _DECODE_OP_CACHE_KEY, nothing)
+    if cache === nothing
+        cache = _NodeOpCache(64)
+        tls[_DECODE_OP_CACHE_KEY] = cache
+    end
+    return cache::_NodeOpCache
+end
+
+"""Acquire a clean `_NodeOpCache` for one decode, falling back to a fresh cache if re-entrant."""
+@inline function _acquire_decode_op_cache()::_NodeOpCache
+    cache = _task_decode_op_cache()
+    if cache.in_use
+        return _NodeOpCache(64)
+    end
+    cache.in_use = true
+    _clear_op_cache!(cache)
+    return cache
+end
+
+"""Clear and release `cache` back to task-local storage after a decode completes."""
+@inline function _release_decode_op_cache!(cache::_NodeOpCache)
+    _clear_op_cache!(cache)
+    cache.in_use = false
+    return nothing
+end
+
+# ---------------------------------------------------------------------------
+# Fast single-pass node decoding
+# ---------------------------------------------------------------------------
+
 # All metadata is local to ONE decode. No parent Programs, genome state, method
 # tables, or mutable ADF slots are cached between calls or across tasks.
 # Operations are keyed by node identity, and nodes are mutated in place between
-# generations: a scratch must never outlive one decode of one genome, or it
-# returns stale operations. Only the public decoders create one, and
-# `decode_with_output_nodes` shares it across the output nodes of one genome.
-# The optional shared `NodeDecodeTable` holds recipes only, never individual nodes.
-struct _DecodeScratch{T}
-    operations::IdDict{AbstractEvolvableNode,Operation}
-    arities::Dict{Tuple{FunctionWrapper,Type},Int}
-    node_table::T
+# generations: `_acquire_decode_op_cache` / `_release_decode_op_cache!` ensure
+# the per-task table is empty before and after every public decode call.
+struct _DecodeScratch
+    operations::_NodeOpCache
+    methods_table::MetaLibraryMethodsTable
 end
-_DecodeScratch(node_table = nothing) = _DecodeScratch(IdDict{AbstractEvolvableNode,Operation}(),
-    Dict{Tuple{FunctionWrapper,Type},Int}(), node_table)
 
-function _decode_operation(node::AbstractEvolvableNode, type_idx::Int,
+"""Create per-decode scratch pairing a clean `_NodeOpCache` with a synced methods table."""
+function _DecodeScratch(ml::MetaLibrary)
+    return _DecodeScratch(_acquire_decode_op_cache(), _ensure_methods_table_synced!(ml))
+end
+
+"""Fallback chromosome lookup when `chrom` is not a concrete `Vector{CGPNode}`."""
+@inline function _resolve_chrom_input(chrom::AbstractVector, idx::Int, chrom_types)::OperationInput
+    node = chrom[idx]
+    y_pos = node.y_position
+    return OperationInput(node, y_pos, chrom_types[y_pos])
+end
+
+"""Resolve one `(connexion, type)` gene pair to a shared-input promise or chromosome node."""
+@inline function _resolve_op_input(genomes, con::Int, con_type::Int, inputs_types, chrom_types)::OperationInput
+    chromosome = genomes[con_type]
+    starting_point = chromosome.starting_point
+    if con <= starting_point
+        return OperationInput(InputPromise(con), -1, inputs_types[con])
+    end
+    idx = con - starting_point
+    chrom = chromosome.chromosome
+    # Narrow the abstract `Vector{<:AbstractEvolvableNode}` field inline to avoid dynamic dispatch.
+    if chrom isa Vector{CGPNode}
+        node = chrom[idx]
+        y_pos = node.y_position
+        return OperationInput(node, y_pos, chrom_types[y_pos])
+    end
+    return _resolve_chrom_input(chrom, idx, chrom_types)
+end
+
+"""Resolve the 1-based connection slot `slot_idx` from standard `[FUNCTION, (CONNEXION, TYPE)...]` material."""
+@inline function _resolve_slot_input(
+        material::Vector{CGPElement},
+        slot_idx::Int,
+        genomes,
+        inputs_types,
+        chrom_types,
+    )::OperationInput
+    con = (@inbounds material[2 * slot_idx].value)::Int
+    con_type = (@inbounds material[2 * slot_idx + 1].value)::Int
+    return _resolve_op_input(genomes, con, con_type, inputs_types, chrom_types)
+end
+
+"""
+Verify that `material` follows the standard `[FUNCTION, (CONNEXION, TYPE)..., PARAMETER...]`
+layout in a single pass and return the number of `(CONNEXION, TYPE)` slots, or `-1` otherwise.
+"""
+@inline function _count_standard_material_slots(material::Vector{CGPElement})::Int
+    len = length(material)
+    (len < 1 || (@inbounds material[1].element_type) != FUNCTION) && return -1
+    i = 2
+    while i <= len && (@inbounds material[i].element_type) == CONNEXION
+        if i + 1 > len || (@inbounds material[i + 1].element_type) != TYPE
+            return -1
+        end
+        i += 2
+    end
+    n_slots = (i - 2) >> 1
+    while i <= len
+        (@inbounds material[i].element_type) == PARAMETER || return -1
+        i += 1
+    end
+    return n_slots
+end
+
+"""
+Fast path for single simple vararg methods (the common case in scalar SR):
+resolve and check only the `spec.arity` slots actually consumed, returning `nothing`
+if types do not match or arity exceeds 3.
+"""
+@inline function _try_decode_single_simple(
+        node::AbstractEvolvableNode,
+        @nospecialize(wrapper::FunctionWrapper),
+        spec::MethodSpec,
+        material::Vector{CGPElement},
+        n_slots::Int,
+        genomes,
+        inputs_types,
+        chrom_types,
+    )::Union{Nothing,Operation}
+    arity = spec.arity
+    arity <= n_slots || return nothing
+    if arity == 0
+        return Operation(wrapper, node, OperationInput[])
+    elseif arity == 1
+        op1 = _resolve_slot_input(material, 1, genomes, inputs_types, chrom_types)
+        _type_matches(op1.type, spec.arg1) && return Operation(wrapper, node, OperationInput[op1])
+    elseif arity == 2
+        op1 = _resolve_slot_input(material, 1, genomes, inputs_types, chrom_types)
+        if _type_matches(op1.type, spec.arg1)
+            op2 = _resolve_slot_input(material, 2, genomes, inputs_types, chrom_types)
+            _type_matches(op2.type, spec.arg2) && return Operation(wrapper, node, OperationInput[op1, op2])
+        end
+    elseif arity == 3
+        op1 = _resolve_slot_input(material, 1, genomes, inputs_types, chrom_types)
+        if _type_matches(op1.type, spec.arg1)
+            op2 = _resolve_slot_input(material, 2, genomes, inputs_types, chrom_types)
+            if _type_matches(op2.type, spec.arg2)
+                op3 = _resolve_slot_input(material, 3, genomes, inputs_types, chrom_types)
+                _type_matches(op3.type, spec.arg3) && return Operation(wrapper, node, OperationInput[op1, op2, op3])
+            end
+        end
+    end
+    return nothing
+end
+
+"""General decode fallback for non-standard `NodeMaterial` layouts or element types."""
+function _decode_operation_general(node::AbstractEvolvableNode, type_idx::Int,
         ml::MetaLibrary, arch::modelArchitecture, genome::UTGenome,
         scratch::_DecodeScratch)
-    # Scan material in the same order as the public extraction functions,
-    # without allocating their three filtered arrays.
     material = node.node_material.material
     @assert count(e -> e.element_type == CONNEXION, material) ==
         count(e -> e.element_type == TYPE, material)
     fn_index = findfirst(e -> e.element_type == FUNCTION, material)
-    fn = ml.libraries[type_idx][material[fn_index].value]
+    fn_gene = material[fn_index].value::Int
+    wrapper = ml.libraries[type_idx][fn_gene]
     inputs = OperationInput[]
     type_at = firstindex(material)
     for element in material
@@ -284,10 +528,10 @@ function _decode_operation(node::AbstractEvolvableNode, type_idx::Int,
         while type_at <= lastindex(material) && material[type_at].element_type != TYPE
             type_at += 1
         end
-        con_type = material[type_at].value
+        con_type = material[type_at].value::Int
         type_at += 1
         chromosome = genome.genomes[con_type]
-        con = get_node_element_value(element)
+        con = get_node_element_value(element)::Int
         input = if con <= chromosome.starting_point
             _operation_input_from_shared_inputs(con, arch)
         else
@@ -295,28 +539,131 @@ function _decode_operation(node::AbstractEvolvableNode, type_idx::Int,
         end
         push!(inputs, input)
     end
-    arg_tuple_type = Tuple{map(i -> i.type, Tuple(inputs))...}
-    key = (fn, arg_tuple_type)
-    n = get(scratch.arities, key, -1)
-    if n == -1
-        n = _decode_method(fn, arg_tuple_type, node, inputs).nargs - 2
-        scratch.arities[key] = n
+    entry = _methods_entry(scratch.methods_table, ml.libraries, type_idx, fn_gene, wrapper)
+    n_inputs = length(inputs)
+    matched_arity = if n_inputs == 1
+        _lookup_arity(entry, @inbounds(inputs[1].type))
+    elseif n_inputs == 2
+        _lookup_arity(entry, @inbounds(inputs[1].type), @inbounds(inputs[2].type))
+    elseif n_inputs == 3
+        _lookup_arity(entry, @inbounds(inputs[1].type), @inbounds(inputs[2].type), @inbounds(inputs[3].type))
+    else
+        _lookup_arity(entry, Type[i.type for i in inputs])
     end
-    # Retain bounds/error semantics of the old slice; every emitted occurrence
-    # owns its inputs, so downstream mutation cannot alias another occurrence.
-    inputs = inputs[1:n]
-    return Operation(fn, node, inputs)
+    if matched_arity < 0
+        arg_tuple_type = Tuple{map(i -> i.type, Tuple(inputs))...}
+        matched_arity = _decode_method(wrapper, arg_tuple_type, node, inputs).nargs - 2
+    end
+    inputs = inputs[1:matched_arity]
+    return Operation(wrapper, node, inputs)
 end
 
+"""Fast single-pass node decoder for standard `[FUNCTION, (CONNEXION, TYPE)..., PARAMETER...]` nodes."""
+function _decode_operation_fast(node::AbstractEvolvableNode, material::Vector{CGPElement},
+        type_idx::Int, ml::MetaLibrary, arch::modelArchitecture, genome::UTGenome,
+        genomes, inputs_types, chrom_types, libraries, scratch::_DecodeScratch)::Operation
+    n_slots = _count_standard_material_slots(material)
+    if n_slots < 0
+        return _decode_operation_general(node, type_idx, ml, arch, genome, scratch)
+    end
+
+    fn_gene = (@inbounds material[1].value)::Int
+    wrapper = libraries[type_idx][fn_gene]
+    entry = _methods_entry(scratch.methods_table, libraries, type_idx, fn_gene, wrapper)
+
+    if entry.single_simple
+        fast_op = _try_decode_single_simple(
+            node, wrapper, @inbounds(entry.specs[1]), material, n_slots,
+            genomes, inputs_types, chrom_types,
+        )
+        fast_op !== nothing && return fast_op
+    end
+
+    if n_slots == 1
+        op1 = _resolve_slot_input(material, 1, genomes, inputs_types, chrom_types)
+        matched_arity = _lookup_arity(entry, op1.type)
+        if matched_arity >= 0
+            used_inputs = matched_arity == 0 ? OperationInput[] : OperationInput[op1]
+            return Operation(wrapper, node, used_inputs)
+        end
+        inputs = OperationInput[op1]
+    elseif n_slots == 2
+        op1 = _resolve_slot_input(material, 1, genomes, inputs_types, chrom_types)
+        op2 = _resolve_slot_input(material, 2, genomes, inputs_types, chrom_types)
+        matched_arity = _lookup_arity(entry, op1.type, op2.type)
+        if matched_arity >= 0
+            used_inputs = if matched_arity == 0
+                OperationInput[]
+            elseif matched_arity == 1
+                OperationInput[op1]
+            else
+                OperationInput[op1, op2]
+            end
+            return Operation(wrapper, node, used_inputs)
+        end
+        inputs = OperationInput[op1, op2]
+    elseif n_slots == 3
+        op1 = _resolve_slot_input(material, 1, genomes, inputs_types, chrom_types)
+        op2 = _resolve_slot_input(material, 2, genomes, inputs_types, chrom_types)
+        op3 = _resolve_slot_input(material, 3, genomes, inputs_types, chrom_types)
+        matched_arity = _lookup_arity(entry, op1.type, op2.type, op3.type)
+        if matched_arity >= 0
+            used_inputs = if matched_arity == 0
+                OperationInput[]
+            elseif matched_arity == 1
+                OperationInput[op1]
+            elseif matched_arity == 2
+                OperationInput[op1, op2]
+            else
+                OperationInput[op1, op2, op3]
+            end
+            return Operation(wrapper, node, used_inputs)
+        end
+        inputs = OperationInput[op1, op2, op3]
+    else
+        inputs = Vector{OperationInput}(undef, n_slots)
+        types = Vector{Type}(undef, n_slots)
+        for slot_idx in 1:n_slots
+            op_in = _resolve_slot_input(material, slot_idx, genomes, inputs_types, chrom_types)
+            @inbounds inputs[slot_idx] = op_in
+            @inbounds types[slot_idx] = op_in.type
+        end
+        matched_arity = _lookup_arity(entry, types)
+        if matched_arity >= 0
+            resize!(inputs, matched_arity)
+            return Operation(wrapper, node, inputs)
+        end
+    end
+
+    # Slow fallback for invalid calls (preserves exact @warn + MethodError) or ambiguous/custom callables.
+    arg_tuple_type = Tuple{map(inp -> inp.type, Tuple(inputs))...}
+    matched_arity = _decode_method(wrapper, arg_tuple_type, node, inputs).nargs - 2
+    inputs = inputs[1:matched_arity]
+    return Operation(wrapper, node, inputs)
+end
+
+"""Decode one evolvable node into an `Operation`, narrowing `Vector{CGPElement}` for the fast path."""
+@inline function _decode_node_operation(node::AbstractEvolvableNode, type_idx::Int,
+        ml::MetaLibrary, arch::modelArchitecture, genome::UTGenome,
+        genomes, inputs_types, chrom_types, libraries, scratch::_DecodeScratch)::Operation
+    material = node.node_material.material
+    if material isa Vector{CGPElement}
+        return _decode_operation_fast(node, material, type_idx, ml, arch, genome,
+            genomes, inputs_types, chrom_types, libraries, scratch)
+    end
+    return _decode_operation_general(node, type_idx, ml, arch, genome, scratch)
+end
+
+"""DFS-decode `node` and its active predecessors, caching per-node `Operation` recipes within one genome."""
 function _recursive_decode_cached!(node::Union{CGPNode,OutputNode}, ml::MetaLibrary,
         type_idx::Int, operations::Vector{Operation}, arch::modelArchitecture,
-        genome::UTGenome, program::Program, scratch::_DecodeScratch)
-    op = get(scratch.operations, node, nothing)
+        genome::UTGenome, program::Program, scratch::_DecodeScratch,
+        genomes, inputs_types, chrom_types, libraries)
+    op = _get_op_cache(scratch.operations, node)
     if op === nothing
-        op = scratch.node_table === nothing ?
-            _decode_operation(node, type_idx, ml, arch, genome, scratch) :
-            _table_decode_operation(node, type_idx, ml, arch, genome, scratch.node_table, scratch)
-        scratch.operations[node] = op
+        op = _decode_node_operation(node, type_idx, ml, arch, genome,
+            genomes, inputs_types, chrom_types, libraries, scratch)
+        _set_op_cache!(scratch.operations, node, op)
         push!(operations, op)
     else
         push!(operations, Operation(op.fn, node, copy(op.inputs)))
@@ -324,17 +671,25 @@ function _recursive_decode_cached!(node::Union{CGPNode,OutputNode}, ml::MetaLibr
     # Deliberately replay EVERY edge. Pruning a visited subtree would change
     # raw operation multiplicity, compiler skipped_duplicates, and DFS order.
     for input in op.inputs
-        next = @unwrap_or _extract_input_node_from_operationInput(program.program_inputs, input) begin
-            @show input
-            @show program
-            throw(ErrorException("Could not get the input node from an operation"))
+        src = input.input
+        if src isa CGPNode
+            _recursive_decode_cached!(src, ml, input.type_idx, operations, arch,
+                genome, program, scratch, genomes, inputs_types, chrom_types, libraries)
+        elseif src isa InputPromise
+            if !checkbounds(Bool, program.program_inputs.inputs, src.index_at)
+                _bad_opInput_extraction(src.index_at)
+                @show input
+                @show program
+                throw(ErrorException("Could not get the input node from an operation"))
+            end
+        elseif src isa OutputNode
+            _recursive_decode_cached!(src, ml, input.type_idx, operations, arch,
+                genome, program, scratch, genomes, inputs_types, chrom_types, libraries)
         end
-        _recursive_decode_cached!(next, ml, input.type_idx, operations, arch,
-            genome, program, scratch)
+        # ConstantNode stops recursion (same as legacy recursive_decode_node!).
     end
     return nothing
 end
-_recursive_decode_cached!(::Union{InputNode,ConstantNode}, args...) = nothing
 
 """
     decode_with_output_node(
@@ -342,8 +697,7 @@ _recursive_decode_cached!(::Union{InputNode,ConstantNode}, args...) = nothing
         output_node::OutputNode,
         meta_library::MetaLibrary,
         model_architecture::modelArchitecture,
-        shared_inputs::SharedInput;
-        node_table = nothing,
+        shared_inputs::SharedInput,
     )::Program
 
 Decodes a single program, that is, the sequence of `Operation`s needed to calculate the output value of a single output node.
@@ -356,13 +710,20 @@ function decode_with_output_node(
         output_node::OutputNode,
         meta_library::MetaLibrary,
         model_architecture::modelArchitecture,
-        shared_inputs::SharedInput;
-        node_table = nothing,
+        shared_inputs::SharedInput,
     )::Program
-    return _decode_with_output_node(ut_genome, output_node, meta_library,
-        model_architecture, shared_inputs, _DecodeScratch(node_table))
+    scratch = _DecodeScratch(meta_library)
+    try
+        return _decode_with_output_node(ut_genome, output_node, meta_library,
+            model_architecture, shared_inputs, scratch,
+            ut_genome.genomes, model_architecture.inputs_types,
+            model_architecture.chromosomes_types, meta_library.libraries)
+    finally
+        _release_decode_op_cache!(scratch.operations)
+    end
 end
 
+"""Internal worker that decodes one `output_node` using an existing `_DecodeScratch`."""
 function _decode_with_output_node(
         ut_genome::UTGenome,
         output_node::OutputNode,
@@ -370,8 +731,11 @@ function _decode_with_output_node(
         model_architecture::modelArchitecture,
         shared_inputs::SharedInput,
         scratch::_DecodeScratch,
+        genomes,
+        inputs_types,
+        chrom_types,
+        libraries,
     )::Program
-    _check_table_architecture(scratch.node_table, model_architecture, ut_genome)
     operations = Operation[]
     program = Program(operations, shared_inputs)
     _recursive_decode_cached!(
@@ -383,10 +747,13 @@ function _decode_with_output_node(
         ut_genome,
         program,
         scratch,
+        genomes,
+        inputs_types,
+        chrom_types,
+        libraries,
     )
     reverse!(program)
     return program
-
 end
 
 """
@@ -394,8 +761,7 @@ end
         ut_genome::UTGenome,
         meta_library::MetaLibrary,
         model_architecture::modelArchitecture,
-        shared_inputs::SharedInput;
-        node_table = nothing,
+        shared_inputs::SharedInput,
     )::IndividualPrograms
 
 Decodes a program for each output node in the `ut_genome`.
@@ -407,22 +773,33 @@ function decode_with_output_nodes(
         ut_genome::UTGenome,
         meta_library::MetaLibrary,
         model_architecture::modelArchitecture,
-        shared_inputs::SharedInput;
-        node_table = nothing,
+        shared_inputs::SharedInput,
     )::IndividualPrograms
     output_nodes = ut_genome.output_nodes
-    ind_progs = Program[]
-    scratch = _DecodeScratch(node_table)
-    for output_node in output_nodes
-        prog = _decode_with_output_node(
-            ut_genome,
-            output_node,
-            meta_library,
-            model_architecture,
-            shared_inputs,
-            scratch,
-        )
-        push!(ind_progs, prog)
+    n_out = length(output_nodes)
+    ind_progs = Vector{Program}(undef, n_out)
+    scratch = _DecodeScratch(meta_library)
+    genomes = ut_genome.genomes
+    inputs_types = model_architecture.inputs_types
+    chrom_types = model_architecture.chromosomes_types
+    libraries = meta_library.libraries
+    try
+        for i in 1:n_out
+            @inbounds ind_progs[i] = _decode_with_output_node(
+                ut_genome,
+                output_nodes[i],
+                meta_library,
+                model_architecture,
+                shared_inputs,
+                scratch,
+                genomes,
+                inputs_types,
+                chrom_types,
+                libraries,
+            )
+        end
+    finally
+        _release_decode_op_cache!(scratch.operations)
     end
     return IndividualPrograms(ind_progs)
 end

@@ -119,6 +119,15 @@ struct Operation <: AbstractOperation
     fn::FunctionWrapper
     calling_node::AbstractEvolvableNode
     inputs::Vector{OperationInput}
+    # `@nospecialize` prevents compiling a separate constructor specialization per
+    # concrete `FunctionWrapper` callable type during decoding.
+    function Operation(
+            @nospecialize(fn::FunctionWrapper),
+            calling_node::AbstractEvolvableNode,
+            inputs::Vector{OperationInput},
+        )
+        return new(fn, calling_node, inputs)
+    end
 end
 
 """
@@ -194,9 +203,10 @@ A `Program` is what a chromosome *becomes* once its output node has been
 followed back through the graph — only the active nodes appear, in evaluation
 order. Supports `length`, `size`, indexing and iteration over its operations.
 
-The `SharedInput` is stored as a `similar` copy pointing at the original input
-nodes, so several programs can be evaluated against the same inputs without
-interfering; [`replace_shared_inputs!`](@ref) swaps in a new sample.
+The `SharedInput` is shared copy-on-write by default (or copied eagerly with
+`copy_inputs=true`), so decoding allocates no wrapper `InputNode`s while
+[`replace_shared_inputs!`](@ref) detaches a private `similar` copy before
+mutating values in place.
 
 Produced by [`default_decoding_callback`](@ref); one per output node, grouped
 into an `IndividualPrograms`. See [`compile_program`](@ref) for the faster,
@@ -206,14 +216,28 @@ mutable struct Program <: AbstractDecodedProgram
     program::Vector{<:AbstractOperation}
     program_inputs::SharedInput
     is_reversed::Bool
-    function Program(ops::Vector{<:AbstractOperation}, ins::SharedInput)
-        new_ins = similar(ins)
-        return new(ops, new_ins, false)
+    owns_inputs::Bool
+    function Program(ops::Vector{<:AbstractOperation}, ins::SharedInput; copy_inputs::Bool = false)
+        if copy_inputs
+            return new(ops, similar(ins), false, true)
+        end
+        return new(ops, ins, false, false)
     end
-    function Program(ins::SharedInput)
-        new_ins = similar(ins)
-        return new(AbstractOperation[], new_ins, false)
+    function Program(ins::SharedInput; copy_inputs::Bool = false)
+        if copy_inputs
+            return new(AbstractOperation[], similar(ins), false, true)
+        end
+        return new(AbstractOperation[], ins, false, false)
     end
+end
+
+"""Detach a private `similar` copy of `program.program_inputs` on first write (copy-on-write)."""
+@inline function _ensure_owned_inputs!(program::Program)::SharedInput
+    if !program.owns_inputs
+        program.program_inputs = similar(program.program_inputs)
+        program.owns_inputs = true
+    end
+    return program.program_inputs
 end
 
 
@@ -282,9 +306,9 @@ but the values inside the `InputNode`s are completely replaced.
 Useful when we want all programs to point to a shared location.
 """
 function replace_shared_inputs!(program::Program, new_inputs::Vector{A}) where {A}
-    si = program.program_inputs
-    @assert length(si) == length(new_inputs) "There must be the same number of inputs it order to replace them. $(length(si)) vs $(length(new_inputs)) "
-    return replace_shared_inputs!(program.program_inputs, new_inputs)
+    shared_inputs = _ensure_owned_inputs!(program)
+    @assert length(shared_inputs) == length(new_inputs) "There must be the same number of inputs it order to replace them. $(length(shared_inputs)) vs $(length(new_inputs)) "
+    return replace_shared_inputs!(shared_inputs, new_inputs)
 end
 
 """
@@ -297,7 +321,8 @@ This op mutates the `program_inputs` property inplace so that the `SharedInput` 
 Useful when we want all programs to point to a shared location.
 """
 function replace_shared_inputs!(program::Program, new_inputs::Vector{InputNode})
-    return replace_shared_inputs!(program.program_inputs, new_inputs)
+    shared_inputs = _ensure_owned_inputs!(program)
+    return replace_shared_inputs!(shared_inputs, new_inputs)
 end
 
 
@@ -309,6 +334,9 @@ Replaces the internal sharedInput with another one, thereby, linking them.
 Useful when we want all programs to point to a unique location.
 """
 function replace_shared_inputs!(program::Program, ref_inputs::SharedInput)
+    # Mark `owns_inputs = true` because the caller explicitly linked `ref_inputs`:
+    # subsequent value writes must mutate `ref_inputs` in place instead of detaching a CoW copy.
+    program.owns_inputs = true
     return program.program_inputs = ref_inputs
 end
 

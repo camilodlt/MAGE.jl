@@ -126,6 +126,20 @@ function Base.which(slot::ADFSlotFunction, tuple_type::Type{<:Tuple})
     return which(slot, tuple(tuple_type.parameters...))
 end
 
+# Snapshot key for detecting in-place `replace_adf_slot!` signature changes.
+_callable_signature_key(slot::ADFSlotFunction) = (Tuple(slot.input_types), slot.output_type)
+# ADF slots can change arity/types in place, so check their signature key on hit.
+_has_mutable_callable_signature(::ADFSlotFunction)::Bool = true
+# ADF slots declare their exact output type directly.
+_callable_return_type(slot::ADFSlotFunction, ::Any, ::Tuple) = slot.output_type
+
+"""Build a single vararg-style `MethodSpec` matching `slot.input_types` as a prefix."""
+function _method_specs_for_callable(slot::ADFSlotFunction)
+    args = Any[slot.input_types...]
+    spec = _make_method_spec(length(args), false, true, args, Tuple{typeof(slot), args..., Vararg{Any}})
+    return (MethodSpec[spec], false)
+end
+
 """
     adf_is_empty(slot_or_definition)
 

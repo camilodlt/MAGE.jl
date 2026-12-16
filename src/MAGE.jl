@@ -131,12 +131,19 @@ module MAGE
     # Callable types and the applicability cache states
     include("libraries/function_types.jl")
 
+    # CONFIG
+    include("config/config.jl")
+    export AbstractRunConf, runConf, RunConfGA
+    export modelArchitecture
+    export nodeConfig
+
     # FN RELATED
     include("libraries/function.jl")
     include("libraries/decode_version.jl")
     include("libraries/bundle.jl")
     include("libraries/exercise.jl")
     export exercise_library, image_library_examples
+    include("libraries/methods_table.jl")
     include("libraries/meta_library.jl")
     export FunctionWrapper
     export FunctionBundle
@@ -148,15 +155,10 @@ module MAGE
     export write_function_table
     export update_caster!
     export update_fallback!
+    export build_methods_table!
 
     export Library
     export MetaLibrary
-
-    # CONFIG
-    include("config/config.jl")
-    export AbstractRunConf, runConf, RunConfGA
-    export modelArchitecture
-    export nodeConfig
 
     # GENOME
     include("genome/genome.jl")
@@ -188,8 +190,10 @@ module MAGE
     # PROGRAMS
     include("programs/programs.jl")
     include("programs/decode.jl")
-    include("programs/node_decode_table.jl")
-    export NodeDecodeTable, node_decode_stats, clear!, library_decode_version, bump_library_decode_version!
+    # Retired (2026-12-16): superseded by MetaLibraryMethodsTable + single-pass decode.
+    # include("programs/node_decode_table.jl")
+    # export NodeDecodeTable, node_decode_stats, clear!
+    export library_decode_version, bump_library_decode_version!
     include("programs/free_decode.jl")
     include("programs/compile/compile_program.jl")
     include("programs/compile/population_sequential_program.jl")

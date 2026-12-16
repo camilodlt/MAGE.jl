@@ -28,8 +28,6 @@ function decode_exact_compare(old, new, ml, arch, shared)
     vectors=[o.inputs for p in new for o in p]
     @test length(unique(objectid.(vectors))) == length(vectors)
     for (a,b) in zip(old,new)
-        @test a.program_inputs !== b.program_inputs
-        @test a.program_inputs.inputs !== shared.inputs
         @test [(n.x_position,n.x_real_position,n.y_position,n.id) for n in a.program_inputs] ==
               [(n.x_position,n.x_real_position,n.y_position,n.id) for n in b.program_inputs]
     end
@@ -181,6 +179,21 @@ try
     replace_adf_slot!(f.registry,f.slots[1].slot_id,one_genome,one_shared,one_arch,f.ml;name=:one_argument)
     @test which(f.slots[1],Tuple{Int,Int,Int}).nargs-2==1
     decode_exact_check(g,f.ml,arch,shared)
+    @testset "Copy-on-write program_inputs isolation" begin
+        f = cache_fixture(; n=5)
+        p1 = MAGE.decode_with_output_nodes(f.genome, f.ml, f.arch, f.shared)
+        p2 = MAGE.decode_with_output_nodes(f.genome, f.ml, f.arch, f.shared)
+        @test p1[1].program_inputs === f.shared
+        @test p2[1].program_inputs === f.shared
+        replace_shared_inputs!(p1, [10.0, 20.0])
+        @test p1[1].program_inputs !== f.shared
+        @test p1[1].program_inputs.inputs !== f.shared.inputs
+        @test p2[1].program_inputs === f.shared
+        replace_shared_inputs!(p2, [30.0, 40.0])
+        @test p2[1].program_inputs !== p1[1].program_inputs
+        @test MAGE.get_node_value(p1[1].program_inputs[1]) == 10.0
+        @test MAGE.get_node_value(p2[1].program_inputs[1]) == 30.0
+    end
 end
 finally
     copy!(Random.default_rng(), saved_rng)

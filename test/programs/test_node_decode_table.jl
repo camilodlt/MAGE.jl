@@ -1,3 +1,12 @@
+# =============================================================================
+# RETIRED (2026-12-16): NodeDecodeTable tests are commented out.
+#
+# Superseded by `MetaLibraryMethodsTable` (`src/libraries/methods_table.jl`,
+# tested in `test/meta_library/test_methods_table.jl`) + single-pass decoding
+# + copy-on-write `program_inputs`, which is ~2.0x faster and allocates ~1.8x
+# less than `NodeDecodeTable` even at 99.75% hit rate.
+# =============================================================================
+#=
 using Test, Random, MAGE
 include(joinpath(@__DIR__, "fixtures/decode_helpers.jl"))
 
@@ -212,3 +221,4 @@ finally
     copy!(Random.default_rng(), saved_rng)
 end
 end
+=#

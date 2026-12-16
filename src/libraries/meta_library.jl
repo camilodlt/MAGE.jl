@@ -264,6 +264,7 @@ A MetaLibrary holds multiple Libraries. A Library holds functions.
 """
 struct MetaLibrary <: AbstractMetaLibrary
     libraries::Vector{<:AbstractLibrary}
+    methods_table::MetaLibraryMethodsTable
 
     @doc """
         MetaLibrary(libs::Vector{<:AbstractLibrary})
@@ -290,8 +291,41 @@ struct MetaLibrary <: AbstractMetaLibrary
                 _verify_last_arg_is_vararg!(fn.fn)
             end
         end
-        return new(libs)
+        return new(libs, _build_meta_methods_table(libs))
     end
+end
+
+"""Return `ml.methods_table`, syncing incrementally only when `library_decode_version()` has advanced."""
+@inline function _ensure_methods_table_synced!(ml::MetaLibrary)::MetaLibraryMethodsTable
+    methods_table = ml.methods_table
+    if methods_table.version != library_decode_version()
+        _sync_meta_methods_table!(methods_table, ml.libraries)
+    end
+    return methods_table
+end
+
+"""
+    build_methods_table!(ml::MetaLibrary, ma::modelArchitecture)
+
+Sync `ml.methods_table` with any library edits and eagerly precompute inferred
+return types for all matching concrete input and chromosome type combinations
+declared in `ma`.
+"""
+function build_methods_table!(ml::MetaLibrary, ma::modelArchitecture)::MetaLibraryMethodsTable
+    methods_table = _ensure_methods_table_synced!(ml)
+    concrete_types = Type[]
+    for T in ma.inputs_types
+        isconcretetype(T) && !any(U -> U === T, concrete_types) && push!(concrete_types, T)
+    end
+    for T in ma.chromosomes_types
+        isconcretetype(T) && !any(U -> U === T, concrete_types) && push!(concrete_types, T)
+    end
+    for lib_table in methods_table.libraries
+        for entry in lib_table.entries
+            _precompute_entry_return_types!(entry, concrete_types)
+        end
+    end
+    return methods_table
 end
 
 """

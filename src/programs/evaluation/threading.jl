@@ -42,7 +42,10 @@ _columns(recorder::StepRecorder, columns) = StepRecorder(recorder.rows, first(co
 _columns(recorders::Vector, columns) = [_columns(recorder, columns) for recorder in recorders]
 
 """Rebuild only task-owned execution state, sharing immutable graph data."""
-_new_worker(prepared, state) = _graph_state(prepared.evaluator, state.graph, prepared.architecture)
+_new_worker(prepared, state) = _graph_state(
+    prepared.evaluator, state.graph, prepared.architecture,
+    _ensure_methods_table_synced!(prepared.library),
+)
 # The reference state contains mutable genome nodes and input slots.
 _new_worker(prepared, ::InterpreterState) =
     _interpreter_state(prepared.programs, prepared.architecture, prepared.library)

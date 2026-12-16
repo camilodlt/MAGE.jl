@@ -89,18 +89,26 @@ end
 # Building
 # ---------------------------------------------------------------------------
 
-# Prove all steps and allocate storage for one tile.
-function _build_tiled_evaluator(graph::PopulationSequentialProgram, batch_size::Int)
+"""Prove all steps in `graph` and allocate storage for one tiled evaluation batch."""
+function _build_tiled_evaluator(graph::PopulationSequentialProgram, batch_size::Int,
+        methods_table::Union{Nothing,MetaLibraryMethodsTable} = nothing)
     if batch_size < 1
         throw(ArgumentError("batch_size must be positive"))
     end
     layout = _tile_layout(graph)
-    steps = AbstractTiledStep[]
+    n_steps = length(graph.steps)
+    steps = Vector{AbstractTiledStep}(undef, n_steps)
     for (step_index, step) in enumerate(graph.steps)
-        push!(steps, _build_tiled_step(graph, step, step_index, layout))
+        # Narrow abstract `AbstractPopulationSequentialStep` inline to avoid dynamic dispatch.
+        if step isa PopulationSequentialCallStep
+            @inbounds steps[step_index] = _build_tiled_step(graph, step, step_index, layout, methods_table)
+        else
+            @inbounds steps[step_index] = _build_tiled_step(graph, step::PopulationSequentialConstantStep, step_index, layout, methods_table)
+        end
     end
-    return TiledEvaluator(graph, steps, _tiled_output_refs(graph, layout), _output_types(graph),
-        Ref(_tile_matrices(layout, batch_size)), batch_size, Tile(1, 0), zeros(length(steps)))
+    output_types = _output_types(graph)
+    return TiledEvaluator(graph, steps, _tiled_output_refs(graph, layout, length(output_types)), output_types,
+        Ref(_tile_matrices(layout, batch_size)), batch_size, Tile(1, 0), zeros(n_steps))
 end
 
 """Give each value type a matrix (its group) and each step a column in the matrix of its type."""
@@ -108,42 +116,94 @@ function _tile_layout(graph::PopulationSequentialProgram)
     value_types = _value_types(graph)
     group_of_type = Dict{Type,Int}(T => group for (group, T) in enumerate(value_types))
     columns_per_group = zeros(Int, length(value_types))
-    step_location = Tuple{Int,Int}[]
-    for step in graph.steps
-        group = group_of_type[step.return_type]
-        columns_per_group[group] += 1
-        push!(step_location, (group, columns_per_group[group]))
+    n_steps = length(graph.steps)
+    step_location = Vector{Tuple{Int,Int}}(undef, n_steps)
+    # Single-type graphs (e.g. scalar Float64 SR) assign every step sequentially into group 1.
+    if length(value_types) == 1
+        @inbounds for i in 1:n_steps
+            step_location[i] = (1, i)
+        end
+        columns_per_group[1] = n_steps
+    else
+        for (i, step) in enumerate(graph.steps)
+            group = group_of_type[step.return_type]
+            columns_per_group[group] += 1
+            @inbounds step_location[i] = (group, columns_per_group[group])
+        end
     end
     return TileLayout(group_of_type, value_types, step_location, columns_per_group)
 end
 
-# Encode the callable, argument types and destination in a specialized step.
-function _build_tiled_step(graph, step::PopulationSequentialCallStep, step_index, layout::TileLayout)
-    fn = _prove_step(graph, step, step_index)
-    inputs = Tuple(_tile_ref(ref, layout) for ref in step.inputs)
-    group, column = layout.step_location[step_index]
-    caster = step.fn.caster
-    fallback = step.fn.fallback
-    return TiledCall{typeof(fn),typeof(caster),typeof(fallback),length(inputs),step.return_type,group,typeof(inputs)}(
-        fn, caster, fallback, inputs, column)
+"""Narrow an abstract population ref to concrete subtypes before building a `TileRef`."""
+@inline function _tile_ref_any(ref::AbstractPopulationSequentialRef, layout::TileLayout)
+    if ref isa PopulationSequentialTmpRef
+        return _tile_ref(ref, layout)
+    elseif ref isa PopulationSequentialInputRef
+        return _tile_ref(ref, layout)
+    end
+    return _tile_ref(ref, layout)
 end
 
-# Resolve the column for a constant.
-function _build_tiled_step(graph, step::PopulationSequentialConstantStep, step_index, layout::TileLayout)
+"""Translate step input refs into a tuple of `TileRef`s without allocating a generator for <= 3 inputs."""
+@inline function _tile_inputs(refs::Vector{AbstractPopulationSequentialRef}, layout::TileLayout)
+    n = length(refs)
+    n == 0 && return ()
+    n == 1 && return (_tile_ref_any(@inbounds(refs[1]), layout),)
+    n == 2 && return (_tile_ref_any(@inbounds(refs[1]), layout), _tile_ref_any(@inbounds(refs[2]), layout))
+    n == 3 && return (_tile_ref_any(@inbounds(refs[1]), layout), _tile_ref_any(@inbounds(refs[2]), layout), _tile_ref_any(@inbounds(refs[3]), layout))
+    return Tuple(_tile_ref_any(ref, layout) for ref in refs)
+end
+
+"""Construct a specialized `TiledCall` via method dispatch to avoid per-step `Core.apply_type`."""
+@inline function _make_tiled_call(
+        fn::F, caster::C, fallback::B, inputs::Inputs,
+        ::Type{T}, ::Val{Group}, column::Int,
+    ) where {F,C,B,N,T,Group,Inputs<:NTuple{N,TileRef}}
+    return TiledCall{F,C,B,N,T,Group,Inputs}(fn, caster, fallback, inputs, column)
+end
+
+"""Encode a proven call step's callable, argument refs, and tile destination in a `TiledCall`."""
+function _build_tiled_step(graph, step::PopulationSequentialCallStep, step_index, layout::TileLayout,
+        methods_table::Union{Nothing,MetaLibraryMethodsTable} = nothing)
+    fn = _prove_step(graph, step, step_index, methods_table)
+    inputs = _tile_inputs(step.inputs, layout)
+    group, column = @inbounds layout.step_location[step_index]
+    caster = step.fn.caster
+    fallback = step.fn.fallback
+    # Pass `Val(1)` statically on the common single-group path so `_make_tiled_call` avoids dynamic `Core.apply_type`.
+    return _make_tiled_call(fn, caster, fallback, inputs, step.return_type,
+        group == 1 ? Val(1) : Val(group), column)
+end
+
+"""Resolve the tile destination column for a proven constant step."""
+function _build_tiled_step(graph, step::PopulationSequentialConstantStep, step_index, layout::TileLayout,
+        methods_table::Union{Nothing,MetaLibraryMethodsTable} = nothing)
     _prove_constant(step, step_index)
-    group, column = layout.step_location[step_index]
+    group, column = @inbounds layout.step_location[step_index]
+    # Fast-path the common `TiledConstant{Float64,1}` instantiation without runtime `Core.apply_type`.
+    if group == 1 && step.return_type === Float64
+        return TiledConstant{Float64,1}(step.value::Float64, column)
+    end
     return TiledConstant{step.return_type,group}(step.value, column)
 end
 
-# Encode the input position for direct sample access.
-function _tile_ref(ref::PopulationSequentialInputRef, layout::TileLayout)
-    return TileRef{layout.group_of_type[ref.type],ref.type}(true, ref.input_index)
+"""Encode an input reference as a `TileRef`, fast-pathing `TileRef{1,Float64}`."""
+@inline function _tile_ref(ref::PopulationSequentialInputRef, layout::TileLayout)
+    T = ref.type
+    if length(layout.value_types) == 1 && (@inbounds layout.value_types[1]) === T
+        return T === Float64 ? TileRef{1,Float64}(true, ref.input_index) : TileRef{1,T}(true, ref.input_index)
+    end
+    group = layout.group_of_type[T]
+    return (group == 1 && T === Float64) ?
+        TileRef{1,Float64}(true, ref.input_index) : TileRef{group,T}(true, ref.input_index)
 end
 
-# Translate a step id to a typed matrix column.
-function _tile_ref(ref::PopulationSequentialTmpRef, layout::TileLayout)
-    group, column = layout.step_location[ref.step_index]
-    return TileRef{group,ref.type}(false, column)
+"""Translate a step reference to a typed tile matrix column, fast-pathing `TileRef{1,Float64}`."""
+@inline function _tile_ref(ref::PopulationSequentialTmpRef, layout::TileLayout)
+    group, column = @inbounds layout.step_location[ref.step_index]
+    T = ref.type
+    return (group == 1 && T === Float64) ?
+        TileRef{1,Float64}(false, column) : TileRef{group,T}(false, column)
 end
 
 """
@@ -151,15 +211,33 @@ For each output position, the location of every individual's output there. All
 individuals' outputs at one position have the same type, hence the same
 `TileRef` type: each vector is concrete and reading it is type-stable.
 """
-function _tiled_output_refs(graph::PopulationSequentialProgram, layout::TileLayout)
-    n_positions = length(_output_types(graph))
+function _tiled_output_refs(graph::PopulationSequentialProgram, layout::TileLayout,
+        n_positions::Int = length(_output_types(graph)))
+    # Fast path for single-output Float64 scalar graphs: builds concrete `Vector{TileRef{1,Float64}}` directly.
+    if n_positions == 1 && length(layout.value_types) == 1 && (@inbounds layout.value_types[1]) === Float64
+        individual_outputs = graph.individual_outputs
+        n_individuals = length(individual_outputs)
+        refs = Vector{TileRef{1,Float64}}(undef, n_individuals)
+        step_location = layout.step_location
+        @inbounds for i in 1:n_individuals
+            ref = individual_outputs[i][1]
+            if ref isa PopulationSequentialTmpRef
+                refs[i] = TileRef{1,Float64}(false, step_location[ref.step_index][2])
+            elseif ref isa PopulationSequentialInputRef
+                refs[i] = TileRef{1,Float64}(true, ref.input_index)
+            else
+                refs[i] = _tile_ref(ref, layout)::TileRef{1,Float64}
+            end
+        end
+        return (refs,)
+    end
     return Tuple(_output_position_refs(graph, layout, position) for position in 1:n_positions)
 end
 
-# Gather the references for one output across individuals.
+"""Gather the `TileRef`s for one output position across all individuals."""
 function _output_position_refs(graph, layout, position)
     # A comprehension takes the type of its elements: all equal here, so concrete.
-    return [_tile_ref(outputs[position], layout) for outputs in graph.individual_outputs]
+    return [_tile_ref_any(outputs[position], layout) for outputs in graph.individual_outputs]
 end
 
 # Allocate a tile for each concrete type.

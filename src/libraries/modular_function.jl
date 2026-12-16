@@ -138,3 +138,10 @@ function Base.which(f::ModularFunction, t::Type{<:Tuple})
     # determine how many inputs a function uses.
     return (nargs = f.arity + 2,) # +1 for the function itself, +1 for varargs convention
 end
+
+"""Build an exact-arity `MethodSpec` for a `ModularFunction`'s declared input types."""
+function _method_specs_for_callable(f::ModularFunction)
+    args = Any[f.input_types...]
+    spec = _make_method_spec(f.arity, true, true, args, Tuple{typeof(f), args...})
+    return (MethodSpec[spec], false)
+end

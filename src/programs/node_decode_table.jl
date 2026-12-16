@@ -1,3 +1,22 @@
+# =============================================================================
+# RETIRED (2026-12-16): NodeDecodeTable is commented out and no longer loaded.
+#
+# Why: NodeDecodeTable cached per-node decode recipes to avoid runtime
+# `Tuple{...}` construction and `which(...)` dispatch during decoding. It was
+# superseded by:
+#   1. `MetaLibraryMethodsTable` (`src/libraries/methods_table.jl`) +
+#      `build_methods_table!(ml, ma)`: per-library method-spec table sorted
+#      most-specific-first via `Base.morespecific`, built at `MetaLibrary`
+#      construction with incremental sync on `library_decode_version()`.
+#   2. Single-pass type-stable node reading in `src/programs/decode.jl`.
+#   3. Copy-on-write `program_inputs` on `Program` (`src/programs/programs.jl`).
+#
+# Benchmark result (1+4096, 1028_SWD, 100 nodes): direct decode dropped from
+# 674 ms / 50.4 KB/child to 51 ms / 7.1 KB/child (~13x faster), making
+# NodeDecodeTable ~2.0x slower (13.0 KB/child) even at 99.75% cache hit rate,
+# while also carrying a low-bit sharding Dict memory bloat risk.
+# =============================================================================
+#=
 # Shared node decode table.
 #
 # Decoding a node answers four questions: which function does it call, where does
@@ -281,3 +300,4 @@ function _check_table_architecture(table::NodeDecodeTable, architecture::modelAr
     nothing
 end
 _check_table_architecture(::Nothing, ::modelArchitecture, ::UTGenome) = nothing
+=#

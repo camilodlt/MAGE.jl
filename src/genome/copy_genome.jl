@@ -210,7 +210,27 @@ function _copy_into_material!(node, dm::Vector{D}, sm::Vector{S}) where {D, S}
     return nothing
 end
 
-"""Overwrite node `dst` with the genotype of node `src`, and reset its runtime value."""
+"""Overwrite a `CGPNode` or `OutputNode` with the genotype of `src`, resetting its runtime value."""
+@inline function _copy_into_node!(dst::N, src::N) where {N <: Union{CGPNode, OutputNode}}
+    dst.x_position = src.x_position
+    dst.x_real_position = src.x_real_position
+    dst.y_position = src.y_position
+    # Guard pointer fields so identical pool slots skip GC write barriers.
+    dst.id !== src.id && (dst.id = src.id)
+    dst.value !== nothing && (dst.value = nothing)  # runtime values belong to the previous owner of this slot
+    dst_material = dst.node_material.material
+    src_material = src.node_material.material
+    # Narrow the abstract `Vector{<:AbstractElement}` field to the common concrete type
+    # so `_copy_into_material!` dispatches statically on the hot path.
+    if dst_material isa Vector{CGPElement} && src_material isa Vector{CGPElement}
+        _copy_into_material!(dst, dst_material, src_material)
+    else
+        _copy_into_material!(dst, dst_material, src_material)
+    end
+    return dst
+end
+
+"""Generic fallback to overwrite `dst` with `src`, preserving `ConstantNode` values."""
 function _copy_into_node!(dst, src)
     dst.x_position = src.x_position
     dst.x_real_position = src.x_real_position
@@ -227,7 +247,15 @@ end
 
 """Overwrite each node of `dst` with the matching node of `src` (both vectors have the same length)."""
 function _copy_into_nodes!(dst::Vector{D}, src::Vector{S}) where {D, S}
-    for i in eachindex(src)
+    # When both vectors share the same concrete node type (e.g. Vector{CGPNode}),
+    # skip per-element runtime `typeof` checks and dispatch `_copy_into_node!` statically.
+    if D === S && isconcretetype(D)
+        @inbounds for i in eachindex(src)
+            _copy_into_node!(dst[i], src[i])
+        end
+        return nothing
+    end
+    @inbounds for i in eachindex(src)
         dst_node, src_node = dst[i], src[i]
         if typeof(dst_node) === typeof(src_node)
             _copy_into_node!(dst_node, src_node)

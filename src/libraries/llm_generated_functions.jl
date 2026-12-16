@@ -1662,6 +1662,19 @@ function Base.hasmethod(f::SourceBackedFunction, t::Tuple)
     end
 end
 
+# Track the underlying compiled runtime function for methods-table invalidation.
+_callable_signature_key(f::SourceBackedFunction) = f.runtime_fn
+# SourceBackedFunction can swap `runtime_fn` in place, so check its signature key on hit.
+_has_mutable_callable_signature(::SourceBackedFunction)::Bool = true
+# Non-simple specs come from `methods(f.runtime_fn)`, whose slot-1 type is `typeof(f.runtime_fn)`.
+_dispatch_fn_type(f::SourceBackedFunction)::Type = typeof(f.runtime_fn)
+
+"""Compile method specs for a `SourceBackedFunction` from its inner Julia `runtime_fn`."""
+function _method_specs_for_callable(f::SourceBackedFunction)
+    f.runtime_fn isa Function || return nothing
+    return _method_specs_for_callable(f.runtime_fn)
+end
+
 """
     compile_generated_function(spec; keyword_bindings = Dict())
 

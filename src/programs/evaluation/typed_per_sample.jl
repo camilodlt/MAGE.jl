@@ -95,21 +95,23 @@ end
 # ---------------------------------------------------------------------------
 
 # Allocate typed slots and bind each call to its inputs and storage.
-function _build_per_sample_evaluator(graph::PopulationSequentialProgram, pool::BufferPool)
+function _build_per_sample_evaluator(graph::PopulationSequentialProgram, pool::BufferPool,
+        methods_table::Union{Nothing,MetaLibraryMethodsTable} = nothing)
     slots = (inputs = ValueSlot[ValueSlot{T}() for T in graph.input_types],
              steps = ValueSlot[ValueSlot{step.return_type}() for step in graph.steps])
     next_buffer_index = Dict{DataType,Int}()
     steps = Union{PerSampleCall,PerSampleConstant}[]
     for (step_index, step) in enumerate(graph.steps)
-        push!(steps, _build_per_sample_step(graph, step, step_index, slots, pool, next_buffer_index))
+        push!(steps, _build_per_sample_step(graph, step, step_index, slots, pool, next_buffer_index, methods_table))
     end
     return PerSampleEvaluator(graph, slots.inputs, steps, _per_sample_output_slots(graph, slots),
         _output_types(graph), pool, zeros(length(steps)))
 end
 
 # Prove the call and bind its buffer keywords once.
-function _build_per_sample_step(graph, step::PopulationSequentialCallStep, step_index, slots, pool, next_buffer_index)
-    fn = _prove_step(graph, step, step_index)
+function _build_per_sample_step(graph, step::PopulationSequentialCallStep, step_index, slots, pool, next_buffer_index,
+        methods_table::Union{Nothing,MetaLibraryMethodsTable} = nothing)
+    fn = _prove_step(graph, step, step_index, methods_table)
     buffer = _output_buffer(fn, step, step_index, pool, next_buffer_index)
     keywords = _step_keywords(fn, step, buffer, pool)
     inputs = ValueSlot[_slot(ref, slots) for ref in step.inputs]
@@ -117,7 +119,8 @@ function _build_per_sample_step(graph, step::PopulationSequentialCallStep, step_
 end
 
 # Bind a proven constant to its destination.
-function _build_per_sample_step(graph, step::PopulationSequentialConstantStep, step_index, slots, pool, next_buffer_index)
+function _build_per_sample_step(graph, step::PopulationSequentialConstantStep, step_index, slots, pool, next_buffer_index,
+        methods_table::Union{Nothing,MetaLibraryMethodsTable} = nothing)
     _prove_constant(step, step_index)
     return PerSampleConstant(step.value, slots.steps[step_index])
 end

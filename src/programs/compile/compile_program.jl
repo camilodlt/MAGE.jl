@@ -58,6 +58,19 @@ struct SequentialCallStep <: AbstractSequentialStep
     inputs::Vector{AbstractSequentialRef}
     return_type::Type
     return_type_policy::SequentialReturnTypePolicy
+    # Explicit typed inner constructor avoids redundant `convert` checks on abstract fields.
+    function SequentialCallStep(
+            tmp_name::Symbol,
+            node_key::Tuple,
+            original_node::AbstractEvolvableNode,
+            fn::FunctionWrapper,
+            display_name::Symbol,
+            inputs::Vector{AbstractSequentialRef},
+            return_type::Type,
+            return_type_policy::SequentialReturnTypePolicy,
+        )
+        return new(tmp_name, node_key, original_node, fn, display_name, inputs, return_type, return_type_policy)
+    end
 end
 
 """
@@ -95,6 +108,7 @@ mutable struct SequentialBuildState
     model_architecture::modelArchitecture
     assert_return_types::Bool
     node_to_tmp::Dict{Tuple, Symbol}
+    node_to_idx::IdDict{AbstractNode, Int}
     steps::Vector{AbstractSequentialStep}
     outputs::Vector{SequentialOutput}
     skipped_duplicates::Vector{Tuple{Tuple, Symbol}}
@@ -110,6 +124,7 @@ function SequentialBuildState(
         model_architecture,
         assert_return_types,
         Dict{Tuple, Symbol}(),
+        IdDict{AbstractNode, Int}(),
         AbstractSequentialStep[],
         SequentialOutput[],
         Vector{Tuple{Tuple, Symbol}}(),
@@ -142,6 +157,25 @@ end
 # Node Identity And Names
 ############################
 
+const _TMP_NAME_POOL = Symbol[Symbol("tmp$i") for i in 1:4096]
+const _INPUT_NAME_POOL = Symbol[Symbol("x$i") for i in 1:4096]
+const _OUTPUT_NAME_POOL = Symbol[Symbol("out$i") for i in 1:1024]
+
+"""Return the interned symbol `:tmp\$i` from the preallocated pool when in range."""
+@inline _tmp_name(i::Int)::Symbol =
+    (1 <= i <= length(_TMP_NAME_POOL)) ? @inbounds(_TMP_NAME_POOL[i]) : Symbol("tmp$i")
+
+"""Return the interned symbol `:x\$i` from the preallocated pool when in range."""
+@inline _input_name(i::Int)::Symbol =
+    (1 <= i <= length(_INPUT_NAME_POOL)) ? @inbounds(_INPUT_NAME_POOL[i]) : Symbol("x$i")
+
+"""Return the interned symbol `:out\$i` from the preallocated pool when in range."""
+@inline _output_name(i::Int)::Symbol =
+    (1 <= i <= length(_OUTPUT_NAME_POOL)) ? @inbounds(_OUTPUT_NAME_POOL[i]) : Symbol("out$i")
+
+const _SAFE_ID_CACHE = Ref(IdDict{Symbol, Symbol}())
+const _SAFE_ID_LOCK = ReentrantLock()
+
 """
     sequential_node_key(node)
 
@@ -149,17 +183,12 @@ Build the identity used for deduplication and lookup. The key combines type,
 printed id, x position, and y/type row because `id` alone is human-readable but
 not a formal uniqueness contract.
 """
-function sequential_node_key(node::AbstractNode)::Tuple
+@inline function sequential_node_key(node::AbstractNode)::Tuple
     return (typeof(node), node.id, node.x_position, node.y_position)
 end
 
-"""
-    sequential_safe_identifier(name)
-
-Sanitize a function name for generated source. The original `FunctionWrapper`
-is still stored in `SequentialCallStep.fn`; this only affects display text.
-"""
-function sequential_safe_identifier(name::Symbol)::Symbol
+"""Sanitize `name` into a valid Julia identifier symbol (uncached slow path)."""
+function _compute_safe_identifier(name::Symbol)::Symbol
     text = String(name)
     cleaned_chars = map(collect(text)) do c
         return isletter(c) || isdigit(c) || c == '_' ? c : '_'
@@ -171,6 +200,28 @@ function sequential_safe_identifier(name::Symbol)::Symbol
     end
 
     return Symbol(cleaned)
+end
+
+"""
+    sequential_safe_identifier(name)
+
+Sanitize a function name for generated source. The original `FunctionWrapper`
+is still stored in `SequentialCallStep.fn`; this only affects display text.
+"""
+function sequential_safe_identifier(name::Symbol)::Symbol
+    cached = get(_SAFE_ID_CACHE[], name, nothing)
+    cached !== nothing && return cached
+    cleaned = _compute_safe_identifier(name)
+    lock(_SAFE_ID_LOCK) do
+        old = _SAFE_ID_CACHE[]
+        existing = get(old, name, nothing)
+        existing !== nothing && return existing
+        # Copy-on-write replacement so lock-free readers never observe a mutating IdDict.
+        updated = copy(old)
+        updated[name] = cleaned
+        _SAFE_ID_CACHE[] = updated
+        return cleaned
+    end
 end
 
 """
@@ -237,7 +288,7 @@ function sequential_ref_for_node(
 
     return SequentialProgramInputRef(
         node.x_position,
-        Symbol("x$(node.x_position)"),
+        _input_name(node.x_position),
         node_type,
         node_key,
     )
@@ -248,20 +299,34 @@ function sequential_ref_for_node(
         node::ConstantNode,
     )::SequentialTmpRef
     node_key = sequential_node_key(node)
-
-    if haskey(state.node_to_tmp, node_key)
-        # Reusing constants through tmp refs keeps generated code single-assignment and easy to parse back.
+    idx = get(state.node_to_idx, node, 0)
+    if idx > 0
         return SequentialTmpRef(
-            tmp_index_from_name(state.node_to_tmp[node_key]),
-            state.node_to_tmp[node_key],
+            idx,
+            _tmp_name(idx),
             sequential_node_type(node, state.model_architecture),
             node_key,
         )
     end
 
-    tmp_name = next_tmp_name(state)
+    existing = get(state.node_to_tmp, node_key, nothing)
+    if existing !== nothing
+        # Reusing constants through tmp refs keeps generated code single-assignment and easy to parse back.
+        idx = tmp_index_from_name(existing)
+        state.node_to_idx[node] = idx
+        return SequentialTmpRef(
+            idx,
+            existing,
+            sequential_node_type(node, state.model_architecture),
+            node_key,
+        )
+    end
+
+    tmp_idx = length(state.steps) + 1
+    tmp_name = _tmp_name(tmp_idx)
     return_type = sequential_node_type(node, state.model_architecture)
     state.node_to_tmp[node_key] = tmp_name
+    state.node_to_idx[node] = tmp_idx
     push!(state.operation_order, node_key)
 
     push!(
@@ -275,7 +340,7 @@ function sequential_ref_for_node(
         ),
     )
 
-    return SequentialTmpRef(tmp_index_from_name(tmp_name), tmp_name, return_type, node_key)
+    return SequentialTmpRef(tmp_idx, tmp_name, return_type, node_key)
 end
 
 function sequential_ref_for_node(
@@ -298,16 +363,46 @@ function sequential_ref_for_emitted_node(
     )::SequentialTmpRef
     node_key = sequential_node_key(node)
     node_type = sequential_node_type(node, state.model_architecture)
+    idx = get(state.node_to_idx, node, 0)
+    if idx > 0
+        return SequentialTmpRef(idx, _tmp_name(idx), node_type, node_key)
+    end
 
+    existing = get(state.node_to_tmp, node_key, nothing)
     # Decoded programs are already in execution order; a missing tmp means that invariant was broken.
-    @assert haskey(state.node_to_tmp, node_key) "Node $(node.id) was used before its tmp was emitted"
+    @assert existing !== nothing "Node $(node.id) was used before its tmp was emitted"
+    idx = tmp_index_from_name(existing)
+    state.node_to_idx[node] = idx
+    return SequentialTmpRef(idx, existing, node_type, node_key)
+end
 
-    return SequentialTmpRef(
-        tmp_index_from_name(state.node_to_tmp[node_key]),
-        state.node_to_tmp[node_key],
-        node_type,
-        node_key,
-    )
+"""Fast specialized resolution of one `OperationInput` into a sequential IR reference."""
+@inline function _sequential_ref_for_input_fast(
+        state::SequentialBuildState,
+        input_nodes::Vector{InputNode},
+        op_input::OperationInput,
+        inputs_types,
+        chrom_types,
+    )::AbstractSequentialRef
+    src = op_input.input
+    if src isa CGPNode
+        idx = get(state.node_to_idx, src, 0)
+        if idx > 0
+            return SequentialTmpRef(idx, _tmp_name(idx), chrom_types[src.y_position], sequential_node_key(src))
+        end
+        return sequential_ref_for_emitted_node(state, src)
+    elseif src isa InputPromise
+        input_idx = src.index_at
+        if checkbounds(Bool, input_nodes, input_idx)
+            input_node = @inbounds input_nodes[input_idx]
+            x_pos = input_node.x_position
+            return SequentialProgramInputRef(x_pos, _input_name(x_pos), inputs_types[x_pos], sequential_node_key(input_node))
+        end
+        _bad_opInput_extraction(input_idx)
+        throw(ErrorException("Could not extract InputNode at index $input_idx"))
+    else
+        return sequential_ref_for_node(state, src::ConstantNode)
+    end
 end
 
 """
@@ -321,9 +416,13 @@ function sequential_ref_for_operation_input(
         program::Program,
         op_input::OperationInput,
     )::AbstractSequentialRef
-    node = _extract_input_node_from_operationInput(program.program_inputs, op_input) |>
-        unwrap
-    return sequential_ref_for_node(state, node)
+    return _sequential_ref_for_input_fast(
+        state,
+        program.program_inputs.inputs,
+        op_input,
+        state.model_architecture.inputs_types,
+        state.model_architecture.chromosomes_types,
+    )
 end
 
 ############################
@@ -337,7 +436,7 @@ Return the next tmp name. Tmp numbering follows emitted body-step order so
 source order and metadata order stay aligned.
 """
 function next_tmp_name(state::SequentialBuildState)::Symbol
-    return Symbol("tmp$(length(state.steps) + 1)")
+    return _tmp_name(length(state.steps) + 1)
 end
 
 """
@@ -352,6 +451,91 @@ function tmp_index_from_name(tmp_name::Symbol)::Int
     return parse(Int, text[4:end])
 end
 
+"""Function-barrier worker that emits deduplicated body steps for one `Program`'s operations."""
+function _append_body_ops!(
+        state::SequentialBuildState,
+        ops::AbstractVector,
+        input_nodes::Vector{InputNode},
+        inputs_types,
+        chrom_types,
+    )::Nothing
+    node_to_idx = state.node_to_idx
+    node_to_tmp = state.node_to_tmp
+    steps = state.steps
+    skipped_duplicates = state.skipped_duplicates
+    operation_order = state.operation_order
+    assert_return_types = state.assert_return_types
+
+    for operation in ops
+        node = operation.calling_node
+        idx = get(node_to_idx, node, 0)
+        if idx > 0
+            # Multiple output paths can reach the same active node; one tmp should compute it once.
+            push!(skipped_duplicates, (sequential_node_key(node), _tmp_name(idx)))
+            continue
+        end
+
+        node_key = sequential_node_key(node)
+        existing = get(node_to_tmp, node_key, nothing)
+        if existing !== nothing
+            node_to_idx[node] = tmp_index_from_name(existing)
+            push!(skipped_duplicates, (node_key, existing))
+            continue
+        end
+
+        # Input resolution may emit constant tmp steps, so the call tmp is assigned after inputs are known.
+        op_inputs = operation.inputs
+        n_inputs = length(op_inputs)
+        input_refs = Vector{AbstractSequentialRef}(undef, n_inputs)
+        for k in 1:n_inputs
+            @inbounds input_refs[k] = _sequential_ref_for_input_fast(
+                state, input_nodes, op_inputs[k], inputs_types, chrom_types)
+        end
+
+        return_type = chrom_types[node.y_position]
+        tmp_idx = length(steps) + 1
+        tmp_name = _tmp_name(tmp_idx)
+        node_to_tmp[node_key] = tmp_name
+        node_to_idx[node] = tmp_idx
+        push!(operation_order, node_key)
+
+        wrapper = operation.fn
+        display_name = wrapper.fn isa Function ? sequential_safe_identifier(wrapper.name) : sequential_display_name(wrapper)
+        # Branch explicitly on `assert_return_types` instead of binding a `Union{Type, NoTypeAssertion}`
+        # local so the constructor call stays statically typed without boxing.
+        if assert_return_types
+            push!(
+                steps,
+                SequentialCallStep(
+                    tmp_name,
+                    node_key,
+                    node,
+                    wrapper,
+                    display_name,
+                    input_refs,
+                    return_type,
+                    return_type,
+                ),
+            )
+        else
+            push!(
+                steps,
+                SequentialCallStep(
+                    tmp_name,
+                    node_key,
+                    node,
+                    wrapper,
+                    display_name,
+                    input_refs,
+                    return_type,
+                    NoTypeAssertion(),
+                ),
+            )
+        end
+    end
+    return nothing
+end
+
 """
     append_body_steps!(state, program)
 
@@ -364,43 +548,13 @@ function append_body_steps!(
         state::SequentialBuildState,
         program::Program,
     )::Nothing
-    for operation in program
-        node = operation.calling_node
-
-        node_key = sequential_node_key(node)
-
-        if haskey(state.node_to_tmp, node_key)
-            # Multiple output paths can reach the same active node; one tmp should compute it once.
-            push!(state.skipped_duplicates, (node_key, state.node_to_tmp[node_key]))
-            continue
-        end
-
-        # Input resolution may emit constant tmp steps, so the call tmp is assigned after inputs are known.
-        input_refs = AbstractSequentialRef[
-            sequential_ref_for_operation_input(state, program, op_input) for
-                op_input in operation.inputs
-        ]
-        return_type = sequential_node_type(node, state.model_architecture)
-        tmp_name = next_tmp_name(state)
-        state.node_to_tmp[node_key] = tmp_name
-        push!(state.operation_order, node_key)
-
-        push!(
-            state.steps,
-            SequentialCallStep(
-                tmp_name,
-                node_key,
-                node,
-                operation.fn,
-                sequential_display_name(operation.fn),
-                input_refs,
-                return_type,
-                sequential_return_type_policy(state, return_type),
-            ),
-        )
-    end
-
-    return nothing
+    return _append_body_ops!(
+        state,
+        program.program,
+        program.program_inputs.inputs,
+        state.model_architecture.inputs_types,
+        state.model_architecture.chromosomes_types,
+    )
 end
 
 """
@@ -430,7 +584,7 @@ function append_output_step!(
     push!(
         state.outputs,
         SequentialOutput(
-            Symbol("out$output_index"),
+            _output_name(output_index),
             source_ref,
             output_index,
             last_operation.calling_node,
@@ -643,6 +797,25 @@ function finalize_sequential_program(state::SequentialBuildState)::SequentialPro
     )
 end
 
+"""Finalize `state` into a `SequentialProgram` by transferring ownership of its vectors without copying."""
+function _finalize_sequential_program_move!(state::SequentialBuildState)::SequentialProgram
+    input_types = Vector{Type}(state.model_architecture.inputs_types)
+    output_types = Type[output.source.type for output in state.outputs]
+
+    return SequentialProgram(
+        not_lowered_yet,
+        :ir,
+        state.steps,
+        state.outputs,
+        state.node_to_tmp,
+        state.skipped_duplicates,
+        state.operation_order,
+        state.notes,
+        input_types,
+        output_types,
+    )
+end
+
 ############################
 # Public Compiler API
 ############################
@@ -658,7 +831,7 @@ into one `SequentialProgram`, not one compiled function per output. A single
 active nodes get one tmp assignment and all outputs can reuse it.
 """
 function build_trace_only_sequential_program(
-        programs::Vector{Program},
+        programs::AbstractVector{<:AbstractProgram},
         model_architecture::modelArchitecture;
         safe::Bool = true,
     )::SequentialProgram
@@ -674,7 +847,7 @@ function build_trace_only_sequential_program(
         append_output_step!(state, output_index, program)
     end
 
-    return finalize_sequential_program(state)
+    return _finalize_sequential_program_move!(state)
 end
 
 """
@@ -706,11 +879,10 @@ returns `(out1, out2, ..., outN)`. Shared computation is emitted once.
 function compile_program(
         individual_programs::IndividualPrograms,
         model_architecture::modelArchitecture,
-        ml::MetaLibrary;
+        ::MetaLibrary;
         safe::Bool = true,
     )::SequentialProgram
-    programs = Program[program for program in individual_programs]
-    return compile_program(programs, model_architecture, ml; safe = safe)
+    return build_trace_only_sequential_program(individual_programs.programs, model_architecture; safe = safe)
 end
 
 """

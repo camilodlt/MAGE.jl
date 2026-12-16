@@ -36,12 +36,17 @@ struct StepRecorder
     offset::Int
 end
 
+"""Return the ordered local source nodes of individual `i` for any prepared evaluator state."""
+_prepared_local_nodes(state::InterpreterState, programs, i) = _local_nodes(programs[i])
+_prepared_local_nodes(states::Vector, ::Any, i) = @inbounds states[i].graph.individual_local_nodes[1]
+_prepared_local_nodes(state, ::Any, i) = @inbounds state.graph.individual_local_nodes[i]
+
 """Return the actual source node even when the evaluator operates on a private copy."""
 function original_node(prepared::PreparedPopulation, individual, position)
     if prepared.state isa InterpreterState
         return original_node(prepared.programs, individual, position)
     end
-    return original_node(prepared.sequences, individual, position)
+    return _prepared_local_nodes(prepared.state, prepared.programs, individual)[position]
 end
 
 """Enumerate decoded nodes in compiler order, including constants at their first use."""
@@ -112,8 +117,7 @@ function _select_steps!(store, prepared, maps, count)
     selected = _explicit_ids(selection.steps, maps, count)
     types = Vector{Type}(undef, count)
     for (i, ids) in enumerate(maps)
-        nodes = prepared.state isa InterpreterState ? _local_nodes(prepared.programs[i]) :
-            [step.original_node for step in prepared.sequences[i].steps]
+        nodes = _prepared_local_nodes(prepared.state, prepared.programs, i)
         for (position, id) in enumerate(ids)
             node = nodes[position]
             T = sequential_node_type(node, prepared.architecture)

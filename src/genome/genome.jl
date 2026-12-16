@@ -84,14 +84,21 @@ end
     Base.similar(lazy_inputs::SharedInput)
 """
 function Base.similar(lazy_inputs::SharedInput)
-    ins = []
-    for (input_ith, input) in enumerate(lazy_inputs.inputs)
-        empty_node =
-            InputNode(nothing, input.x_position, input.x_real_position, input.y_position)
-        set_node_value!(empty_node, @view lazy_inputs.inputs[input_ith])
-        push!(ins, empty_node)
+    source_inputs = lazy_inputs.inputs
+    n_inputs = length(source_inputs)
+    input_nodes = Vector{InputNode}(undef, n_inputs)
+    @inbounds for input_ith in 1:n_inputs
+        input = source_inputs[input_ith]
+        # Reuse `input.id` directly and link via `@view` to avoid per-node string/material allocations.
+        input_nodes[input_ith] = InputNode(
+            @view(source_inputs[input_ith]),
+            input.x_position,
+            input.x_real_position,
+            input.y_position,
+            input.id,
+        )
     end
-    return SharedInput(ins)
+    return SharedInput(input_nodes)
 end
 
 ################

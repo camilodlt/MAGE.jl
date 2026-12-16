@@ -39,12 +39,13 @@ abstract type TypedEvaluator end
 
 # Check the graph before constructing a task-local execution plan.
 function TypedEvaluator(graph::PopulationSequentialProgram, pool::BufferPool = BufferPool(graph);
-        engine::Symbol = :auto, batch_size::Int = 128)
+        engine::Symbol = :auto, batch_size::Int = 128,
+        methods_table::Union{Nothing,MetaLibraryMethodsTable} = nothing)
     _check_graph(graph)
     if _select_engine(engine, pool) === :tiled
-        return _build_tiled_evaluator(graph, batch_size)
+        return _build_tiled_evaluator(graph, batch_size, methods_table)
     end
-    return _build_per_sample_evaluator(graph, pool)
+    return _build_per_sample_evaluator(graph, pool, methods_table)
 end
 
 """
@@ -161,8 +162,41 @@ end
 # Proving types (used by both engines while they build their steps)
 # ---------------------------------------------------------------------------
 
+"""Read the declared type of a population ref without dynamic dispatch on the abstract supertype."""
+@inline function _ref_type(ref::AbstractPopulationSequentialRef)::Type
+    if ref isa PopulationSequentialTmpRef
+        return ref.type
+    elseif ref isa PopulationSequentialInputRef
+        return ref.type
+    end
+    return ref.type
+end
+
+"""Look up the cached/inferred return type for `entry` given a step's input `refs`."""
+@inline function _lookup_step_return_type(
+        entry::FunctionMethodsEntry,
+        refs::Vector{AbstractPopulationSequentialRef},
+    )
+    n_refs = length(refs)
+    if n_refs == 0
+        return _lookup_return_type(entry)
+    elseif n_refs == 1
+        return _lookup_return_type(entry, _ref_type(@inbounds refs[1]))
+    elseif n_refs == 2
+        return _lookup_return_type(entry, _ref_type(@inbounds refs[1]), _ref_type(@inbounds refs[2]))
+    elseif n_refs == 3
+        return _lookup_return_type(
+            entry,
+            _ref_type(@inbounds refs[1]),
+            _ref_type(@inbounds refs[2]),
+            _ref_type(@inbounds refs[3]),
+        )
+    end
+    return _lookup_return_type(entry, refs)
+end
+
 """
-    _prove_step(graph, step::PopulationSequentialCallStep, step_index) -> callable
+    _prove_step(graph, step::PopulationSequentialCallStep, step_index, methods_table = nothing) -> callable
 
 Check that `step` returns exactly `step.return_type` on its declared input types,
 and return the object to call (the step's function, or a native frame for an
@@ -171,25 +205,35 @@ ADF). Throws `TypedEvaluationError` naming the step otherwise.
 Inference is sound: once proven, the step can only return its type or throw, and
 a throw is replaced by the fallback, whose type is proven too.
 """
-function _prove_step(graph::PopulationSequentialProgram, step::PopulationSequentialCallStep, step_index::Int)
+function _prove_step(graph::PopulationSequentialProgram, step::PopulationSequentialCallStep, step_index::Int,
+        methods_table::Union{Nothing,MetaLibraryMethodsTable} = nothing)
     wrapper = step.fn
-    _check_references(graph, step.inputs, step_index)
+    refs = step.inputs
+    _check_references(graph, refs, step_index)
     if wrapper.cache !== nothing
         _not_proven(step, step_index, "cached functions are not supported")
     end
-    input_types = [ref.type for ref in step.inputs]
-    returned = _inferred_return_type(wrapper, input_types)
+    entry = methods_table === nothing ? nothing : get(methods_table.by_wrapper, wrapper, nothing)
+    if entry !== nothing && _entry_matches_wrapper(entry, wrapper)
+        returned = _lookup_step_return_type(entry, refs)
+        fallback_returned = entry.fallback_return_type
+    else
+        input_types = [_ref_type(ref) for ref in refs]
+        returned = _inferred_return_type(wrapper, input_types)
+        fallback_returned = Core.Compiler.return_type(wrapper.fallback, Tuple{})
+    end
     if returned !== step.return_type
         _not_proven(step, step_index, "inferred to return $returned")
     end
-    fallback_returned = Core.Compiler.return_type(wrapper.fallback, Tuple{})
     if fallback_returned !== step.return_type
         _not_proven(step, step_index, "its fallback is inferred to return $fallback_returned")
     end
     if !_satisfies_policy(step.return_type, step.return_type_policy)
         _not_proven(step, step_index, "the return-type policy $(step.return_type_policy) rejects it")
     end
-    return _population_native_function(wrapper.fn)
+    fn = wrapper.fn
+    # Fast-path non-ADF callables directly; only ADFSlotFunctions require unwrapping.
+    return fn isa ADFSlotFunction ? _population_native_function(fn) : fn
 end
 
 """Check that a constant step holds a value of exactly its declared type."""
@@ -229,7 +273,15 @@ _satisfies_policy(T::Type, policy::Type) = T <: policy
 """Each reference must point to an input or an earlier step, with the right type."""
 function _check_references(graph::PopulationSequentialProgram, references, step_index::Int)
     for ref in references
-        if !_reference_is_valid(graph, ref, step_index)
+        # Narrow abstract `AbstractPopulationSequentialRef` inline to avoid dynamic dispatch.
+        valid = if ref isa PopulationSequentialTmpRef
+            _reference_is_valid(graph, ref, step_index)
+        elseif ref isa PopulationSequentialInputRef
+            _reference_is_valid(graph, ref, step_index)
+        else
+            _reference_is_valid(graph, ref, step_index)
+        end
+        if !valid
             throw(TypedEvaluationError("step $step_index: invalid reference $ref"))
         end
     end
@@ -245,7 +297,7 @@ end
 # Temporaries must refer to an earlier producer of the declared type.
 function _reference_is_valid(graph, ref::PopulationSequentialTmpRef, step_index)
     return 1 <= ref.step_index < step_index &&
-           graph.steps[ref.step_index].return_type === ref.type
+           _step_return_type(@inbounds graph.steps[ref.step_index]) === ref.type
 end
 
 # Report the failed proof with its step signature.
@@ -262,7 +314,15 @@ _step_signature(step::PopulationSequentialCallStep) = "$(step.fn.name)($(join([r
 
 """Every input and step type of `graph`, each once."""
 function _value_types(graph::PopulationSequentialProgram)
-    return unique(Type[graph.input_types; [step.return_type for step in graph.steps]])
+    types = Type[]
+    for T in graph.input_types
+        any(U -> U === T, types) || push!(types, T)
+    end
+    for step in graph.steps
+        T = _step_return_type(step)
+        any(U -> U === T, types) || push!(types, T)
+    end
+    return types
 end
 
 """
@@ -291,9 +351,15 @@ function _output_types(graph::PopulationSequentialProgram)
         return Type[]
     end
     types = Type[ref.type for ref in first(graph.individual_outputs)]
+    n_out = length(types)
     for (individual, refs) in enumerate(graph.individual_outputs)
-        if Type[ref.type for ref in refs] != types
+        if length(refs) != n_out
             throw(TypedEvaluationError("individual $individual has outputs $([ref.type for ref in refs]), others have $types"))
+        end
+        for k in 1:n_out
+            if (@inbounds refs[k].type) !== (@inbounds types[k])
+                throw(TypedEvaluationError("individual $individual has outputs $([ref.type for ref in refs]), others have $types"))
+            end
         end
     end
     return types
