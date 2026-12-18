@@ -97,6 +97,30 @@ end
     end
 end
 
+@testset "Tournament winners" begin
+    fitness = [5.0, 1.0, 3.0, 1.0, Inf, 2.0]
+    draws = MAGE.tournament_winners!(zeros(Int, 60_000), fitness, 2)
+    ranks = [5, 1, 4, 1, 6, 3] # competition ranks; 2 and 4 are tied
+    freq(i) = count(==(i), draws) / length(draws)
+    better_or_equal(i) = count(r -> r >= ranks[i], ranks) / 6
+    worse(i) = count(r -> r > ranks[i], ranks) / 6
+    for i in (1, 3, 5, 6) # untied: P(win) with two draws with replacement
+        @test isapprox(freq(i), better_or_equal(i)^2 - worse(i)^2; atol = 0.01)
+    end
+    @test isapprox(freq(2), freq(4); atol = 0.01) # ties are broken evenly
+    for k in (6, 100) # everyone competes: always the first best
+        @test all(==(2), MAGE.tournament_winners!(zeros(Int, 50), fitness, k))
+    end
+
+    big = rand(65_536)
+    winners = zeros(Int, 1000)
+    MAGE.tournament_winners!(winners, big, 7)
+    @test (@allocated MAGE.tournament_winners!(winners, big, 7)) < 1000 # no O(n) scratch
+
+    beats = MAGE._nsga2_beats([2, 1, 1, 3], [9.0, 0.5, 2.0, 9.0])
+    @test all(==(3), MAGE.tournament_winners!(zeros(Int, 50), beats, 4, 4)) # rank, then distance
+end
+
 @testset "GA Population Mutation" begin
     (ind, model_arch, ml, shared_inputs, nc) = _deterministic_program()
     ind2 = deepcopy(ind)

@@ -56,19 +56,50 @@ struct GA_POP_ARGS <: Abstract_GA_POP_ARGS
     end
 end
 
+"""
+    tournament_winner(beats, n, k)
+
+Index of the winner of a size-`k` tournament among `1:n`, where `beats(i, j)` says
+whether `i` is strictly better than `j`.
+
+Entrants are drawn with replacement, so the cost depends on `k` and not on `n`. With
+`k >= n` everyone competes, and the first best index wins.
+"""
+function tournament_winner(beats::F, n::Int, k::Int) where {F}
+    everyone = k >= n
+    best = everyone ? 1 : rand(1:n)
+    for draw in 2:(everyone ? n : k)
+        i = everyone ? draw : rand(1:n)
+        beats(i, best) && (best = i)
+    end
+    return best
+end
+
+"""
+    tournament_winners!(winners, beats, n, k)
+    tournament_winners!(winners, fitnesses, k)
+
+Fill `winners` with the indices of independent size-`k` tournament winners (lower
+fitness is better). With `k >= n` the single winner is searched for only once.
+"""
+function tournament_winners!(winners::AbstractVector{Int}, beats::F, n::Int, k::Int) where {F}
+    k >= n && return fill!(winners, tournament_winner(beats, n, k))
+    for j in eachindex(winners)
+        winners[j] = tournament_winner(beats, n, k)
+    end
+    return winners
+end
+
+tournament_winners!(winners::AbstractVector{Int}, fitnesses::Vector{Float64}, k::Int) =
+    tournament_winners!(winners, (i, j) -> fitnesses[i] < fitnesses[j], length(fitnesses), k)
+
 function tournament_selection(
         population::Population,
         tournament_size::Int,
         fitnesses::Vector{Float64};
         return_idx = false,
     )::Union{UTGenome, Tuple{UTGenome, Int}}
-    # Sample the elite
-    indices = 1:length(population) # to sort both vectors (fitnesses and pop)
-    subset = sample(indices, tournament_size, replace = false) # sample a portion of the elite population
-
-    # Select among the subset
-    f_subset = fitnesses[subset] # the fitnesses of the subset
-    index_best = subset[argmin(f_subset)] # which individual it represent
+    index_best = tournament_winner((i, j) -> fitnesses[i] < fitnesses[j], length(population), tournament_size)
     return if return_idx
         population[index_best], index_best
     else
@@ -101,10 +132,9 @@ function ga_population_callback(pop_args::GA_POP_ARGS)::Population
     end
 
     # Tournament
-    for ith_new in 1:Config.n_new
-        new_index = n_elite + ith_new
-        winner = tournament_selection(Pop, Config.tournament_size, pop_args.fitnesses)
-        inds[new_index] = deepcopy(winner)
+    winners = tournament_winners!(Vector{Int}(undef, Config.n_new), pop_args.fitnesses, Config.tournament_size)
+    for (ith_new, winner) in enumerate(winners)
+        inds[n_elite + ith_new] = deepcopy(Pop[winner])
     end
     return Population(inds)
 end
@@ -718,10 +748,9 @@ function ga_population_callback(args::GA_POP_ARGS, cache::ActiveNodeCache,
         parent_indices[i] = parent
         copy_active_nodes!(cache[i], parent_cache[parent])
     end
-    for i in (config.n_elite + 1):n
-        winner, parent = tournament_selection(args.population,
-            config.tournament_size, args.fitnesses; return_idx=true)
-        inds[i] = deepcopy(winner)
+    winners = tournament_winners!(Vector{Int}(undef, config.n_new), args.fitnesses, config.tournament_size)
+    for (i, parent) in zip((config.n_elite + 1):n, winners)
+        inds[i] = deepcopy(args.population[parent])
         parent_indices[i] = parent
         copy_active_nodes!(cache[i], parent_cache[parent])
     end

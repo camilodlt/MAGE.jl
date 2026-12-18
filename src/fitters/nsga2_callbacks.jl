@@ -41,29 +41,9 @@ struct NSGA2_SELECTION_ARGS <: Abstract_NSGA2_SELECTION_ARGS
     run_config::AbstractRunConf
 end
 
-function tournament_selection_multiobj(
-    population::Population,
-    tournament_size::Int,
-    ranks::Vector{Int64},
-    distances::Vector{Float64},
-)::UTGenome
-    # Sample the elite
-    indices = 1:length(population) # to sort both vectors (fitnesses and pop)
-    subset = sample(indices, tournament_size, replace = false) # sample a portion of the elite population
-
-    # Select among the subset
-    r_subset = ranks[subset] # the ranks of the subset
-    d_subset = distances[subset] # the crowding distance of the subset
-    indexes_best_ranks = findall(==(minimum(r_subset)), r_subset)
-    # In case of ties among the ranks, compare crowding distances (the larger the better)
-    if length(indexes_best_ranks) > 1
-        index_best_ranks = subset[indexes_best_ranks]
-        d_subset_rank = d_subset[indexes_best_ranks]
-        index_best = index_best_ranks[argmax(d_subset_rank)]
-    else
-        index_best = subset[indexes_best_ranks[1]]
-    end
-    return population[index_best]
+"""Rank decides first; equal ranks are settled by the larger crowding distance."""
+function _nsga2_beats(ranks, distances)
+    return (i, j) -> ranks[i] < ranks[j] || (ranks[i] == ranks[j] && distances[i] > distances[j])
 end
 
 ######################################################
@@ -81,14 +61,10 @@ function nsga2_population_callback(pop_args::NSGA2_POP_ARGS)::Population
     inds = Vector{MAGE.UTGenome}(undef, pop_size)
 
     # Tournament (adding individuals with others selected with tournament)
-    for ith_new = 1:Config.pop_size
-        winner = tournament_selection_multiobj(
-            Pop,
-            Config.tournament_size,
-            pop_args.ranks,
-            pop_args.distances,
-        )
-        inds[ith_new] = deepcopy(winner)
+    beats = _nsga2_beats(pop_args.ranks, pop_args.distances)
+    winners = tournament_winners!(Vector{Int}(undef, pop_size), beats, pop_size, Config.tournament_size)
+    for (ith_new, winner) in enumerate(winners)
+        inds[ith_new] = deepcopy(Pop[winner])
     end
     return Population(inds)
 end
